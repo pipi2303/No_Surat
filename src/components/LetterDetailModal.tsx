@@ -165,6 +165,10 @@ export function LetterDetailModal({
 
   const handleUploadAttachment = async (file: File) => {
     if (!letter) return;
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Ukuran file melebihi batas 10 MB. Pilih file yang lebih kecil.');
+      return;
+    }
     setActionLoading(true);
     setError(null);
     try {

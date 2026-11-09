@@ -365,9 +365,9 @@ export function LettersListView({
               className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
             >
               <option value="ALL">Semua Tahun</option>
-              <option value="2026">2026</option>
-              <option value="2025">2025</option>
-              <option value="2027">2027</option>
+              {Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => (
+                <option key={y} value={String(y)}>{y}</option>
+              ))}
             </select>
           </div>
 

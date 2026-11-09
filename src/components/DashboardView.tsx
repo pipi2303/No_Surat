@@ -73,7 +73,7 @@ export function DashboardView({
   onNavigateCreate,
   onNavigateCategory,
 }: DashboardViewProps) {
-  const [year, setYear] = useState('2026');
+  const [year, setYear] = useState(String(new Date().getFullYear()));
   const [month, setMonth] = useState('ALL');
   const [departmentId, setDepartmentId] = useState<string>('ALL');
   const [data, setData] = useState<DashboardData | null>(null);
@@ -130,9 +130,9 @@ export function DashboardView({
             onChange={(e) => setYear(e.target.value)}
             className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
           >
-            <option value="2026">Tahun 2026</option>
-            <option value="2025">Tahun 2025</option>
-            <option value="2027">Tahun 2027</option>
+            {Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => (
+              <option key={y} value={String(y)}>Tahun {y}</option>
+            ))}
             <option value="ALL">Semua Tahun</option>
           </select>
 

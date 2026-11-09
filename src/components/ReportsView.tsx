@@ -40,7 +40,7 @@ export function ReportsView({
   const [category, setCategory] = useState('ALL');
   const [departmentId, setDepartmentId] = useState('');
   const [letterTypeId, setLetterTypeId] = useState('');
-  const [year, setYear] = useState('2026');
+  const [year, setYear] = useState(String(new Date().getFullYear()));
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
@@ -260,9 +260,9 @@ export function ReportsView({
               onChange={(e) => setYear(e.target.value)}
               className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
             >
-              <option value="2026">2026</option>
-              <option value="2025">2025</option>
-              <option value="2027">2027</option>
+              {Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => (
+                <option key={y} value={String(y)}>{y}</option>
+              ))}
               <option value="ALL">Semua Tahun</option>
             </select>
           </div>

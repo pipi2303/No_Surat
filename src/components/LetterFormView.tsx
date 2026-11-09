@@ -66,7 +66,7 @@ export function LetterFormView({
   const [classificationId, setClassificationId] = useState<number>(activeClass[0]?.id || 1);
   const [numberingRuleId, setNumberingRuleId] = useState<number | undefined>(undefined);
 
-  const todayStr = '2026-10-22';
+  const todayStr = new Date().toISOString().split('T')[0];
   const [letterDate, setLetterDate] = useState<string>(todayStr);
   const [registrationDate, setRegistrationDate] = useState<string>(todayStr);
   const [externalOriginalNumber, setExternalOriginalNumber] = useState<string>('');
@@ -542,7 +542,15 @@ export function LetterFormView({
                   <input
                     type="file"
                     accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
-                    onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      if (f && f.size > 10 * 1024 * 1024) {
+                        setError('Ukuran file melebihi batas 10 MB.');
+                        e.target.value = '';
+                        return;
+                      }
+                      setAttachmentFile(f);
+                    }}
                     className="hidden"
                   />
                 </label>
