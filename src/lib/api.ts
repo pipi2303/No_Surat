@@ -1,6 +1,4 @@
 // In-memory token store (never stored in localStorage per security guidelines)
-import { auth } from './firebase.ts';
-
 export const tenantSlug = () => sessionStorage.getItem('surat.tenant') || 'main';
 export function selectTenant(value: string) {
   sessionStorage.setItem('surat.tenant', value.trim().toLowerCase() || 'main');
@@ -15,16 +13,25 @@ export async function authHeaders(): Promise<Record<string, string>> {
   if (!token) return tenant;
   if (token.startsWith('cookie_')) return { ...tenant, 'X-Surat-Session': token };
   if (token.startsWith('session_')) return { ...tenant, Authorization: 'Bearer ' + token };
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  if (!user || token !== 'google:' + user.uid) throw new Error('Silakan masuk kembali dengan Google.');
-  return { ...tenant, Authorization: 'Bearer ' + await user.getIdToken() };
+  return tenant;
+}
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+function resetIdleTimer(token: string | null) {
+  clearTimeout(idleTimer);
+  if (token)
+    idleTimer = setTimeout(
+      () => {
+        if (getAuthToken() === token) window.dispatchEvent(new Event('session-expired'));
+      },
+      30 * 60 * 1000,
+    );
 }
 let activeDemoUidOverride: string | null = null;
 
 export function setAuthToken(token: string | null, demoUid?: string | null) {
   memoryAuthToken = token;
-  if (token?.startsWith('cookie_') || token?.startsWith('google:')) sessionStorage.setItem(sessionKey, token);
+  resetIdleTimer(token);
+  if (token?.startsWith('cookie_')) sessionStorage.setItem(sessionKey, token);
   else sessionStorage.removeItem(sessionKey);
   if (demoUid !== undefined) {
     activeDemoUidOverride = demoUid;
@@ -35,10 +42,7 @@ export function getAuthToken(): string | null {
   return memoryAuthToken;
 }
 
-export async function apiRequest<T = any>(
-  url: string,
-  options: RequestInit = {}
-): Promise<T> {
+export async function apiRequest<T = any>(url: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
   };
@@ -61,17 +65,29 @@ export async function apiRequest<T = any>(
   if (!navigator.onLine && options.method && options.method !== 'GET') {
     throw new Error('Anda offline. Tunggu hingga terhubung kembali, lalu coba lagi.');
   }
+  const requestedSession = getAuthToken();
   let response: Response;
   try {
     response = await fetch(url, { ...options, headers });
   } catch (err) {
     if (options.signal?.aborted) throw err;
-    throw new Error(options.method && options.method !== 'GET'
-      ? 'Koneksi terputus. Periksa hasil tindakan sebelum mencoba lagi.'
-      : 'Tidak dapat memuat data. Periksa koneksi Anda.');
+    throw new Error(
+      options.method && options.method !== 'GET'
+        ? 'Koneksi terputus. Periksa hasil tindakan sebelum mencoba lagi.'
+        : 'Tidak dapat memuat data. Periksa koneksi Anda.',
+    );
   }
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      requestedSession &&
+      requestedSession === getAuthToken() &&
+      url !== '/api/auth/login' &&
+      url !== '/api/auth/logout'
+    ) {
+      window.dispatchEvent(new Event('session-expired'));
+    }
     let errMsg = `Permintaan gagal (HTTP ${response.status}). Silakan coba lagi.`;
     try {
       const errData = await response.json();
@@ -82,5 +98,12 @@ export async function apiRequest<T = any>(
     throw new Error(errMsg);
   }
 
+  if (
+    requestedSession &&
+    requestedSession === getAuthToken() &&
+    !['/api/auth/login', '/api/auth/logout', '/api/auth/demo-accounts'].includes(url)
+  ) {
+    resetIdleTimer(requestedSession);
+  }
   return response.json();
 }

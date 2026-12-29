@@ -1,3 +1,5 @@
+import { useGrants } from '../lib/featureContext.ts';
+import { admins, superAdmins } from '../lib/roleAccess.ts';
 import { officeTimeZone, officeDate, officeYear } from '../lib/letterDates.ts';
 import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useState } from 'react';
@@ -48,7 +50,8 @@ export function MasterDataView({
   userRole,
   onRefreshMaster,
 }: MasterDataViewProps) {
-  const canEdit = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN_GA_HRD';
+  const canEdit = useGrants().includes('master:manage') && admins.includes(userRole);
+  const canEditCompany = superAdmins.includes(userRole);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -279,6 +282,7 @@ export function MasterDataView({
 
   const handleSaveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditCompany) return;
     setError(null);
     setSaving(true);
     try {
@@ -1099,7 +1103,7 @@ export function MasterDataView({
             <h3 className="text-base font-bold text-slate-900">Identitas Resmi Perusahaan</h3>
             <p className="text-xs text-slate-500">
               Informasi ini digunakan untuk token kode perusahaan {'{COMP}'} dan kop bukti
-              registrasi surat.
+              registrasi surat. {!canEditCompany && 'Hanya Super Admin yang dapat mengubah identitas perusahaan.'}
             </p>
           </div>
 
@@ -1111,7 +1115,7 @@ export function MasterDataView({
               <input
                 type="text"
                 required
-                disabled={!canEdit}
+                disabled={!canEditCompany}
                 value={compName}
                 onChange={(e) => setCompName(e.target.value)}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
@@ -1125,7 +1129,7 @@ export function MasterDataView({
               <input
                 type="text"
                 required
-                disabled={!canEdit}
+                disabled={!canEditCompany}
                 value={compCode}
                 onChange={(e) => setCompCode(e.target.value.toUpperCase())}
                 className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
@@ -1140,7 +1144,7 @@ export function MasterDataView({
             <input
               type="text"
               required
-              disabled={!canEdit}
+              disabled={!canEditCompany}
               value={compAddress}
               onChange={(e) => setCompAddress(e.target.value)}
               className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
@@ -1155,7 +1159,7 @@ export function MasterDataView({
               <input
                 type="text"
                 required
-                disabled={!canEdit}
+                disabled={!canEditCompany}
                 value={compPhone}
                 onChange={(e) => setCompPhone(e.target.value)}
                 className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
@@ -1168,7 +1172,7 @@ export function MasterDataView({
               <input
                 type="email"
                 required
-                disabled={!canEdit}
+                disabled={!canEditCompany}
                 value={compEmail}
                 onChange={(e) => setCompEmail(e.target.value)}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
@@ -1179,7 +1183,7 @@ export function MasterDataView({
               <input
                 type="text"
                 required
-                disabled={!canEdit}
+                disabled={!canEditCompany}
                 value={compWeb}
                 onChange={(e) => setCompWeb(e.target.value)}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
@@ -1193,14 +1197,14 @@ export function MasterDataView({
             </label>
             <input
               type="text"
-              disabled={!canEdit}
+              disabled={!canEditCompany}
               value={compNpwp}
               onChange={(e) => setCompNpwp(e.target.value)}
               className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg"
             />
           </div>
 
-          {canEdit && (
+          {canEditCompany && (
             <div className="pt-2">
               <button
                 type="submit"

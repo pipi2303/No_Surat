@@ -1,3 +1,4 @@
+import { newPassword } from '../lib/passwordPolicy.ts';
 import { createTransport } from 'nodemailer';
 import { resetMailConfig } from '../lib/resetMailConfig.ts';
 import { createHash, randomBytes } from 'node:crypto';
@@ -87,11 +88,7 @@ export async function resetPassword(req: Request, res: Response) {
   const input = z
     .object({
       token: z.string().regex(/^[a-f0-9]{64}$/),
-      password: z
-        .string()
-        .min(12)
-        .max(128)
-        .refine((p) => p.trim().length >= 12),
+      password: newPassword,
     })
     .safeParse(req.body);
   if (!input.success) return res.sendStatus(400);

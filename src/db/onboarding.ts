@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { maintenance } from './index.ts';
-import { tenants, tenantFeatures, users } from './schema.ts';
+import { tenantFeatures, users } from './schema.ts';
 import { ensureSeeded, recordAuditLog } from './repository.ts';
 import { defaultPolicy, type Policy } from '../lib/plans.ts';
 
@@ -47,7 +47,7 @@ export async function onboard<T>(
   setup: (tx: PlatformTx, id: number) => Promise<T>,
 ) {
   return maintenance.transaction(async (tx) => {
-    const [tenant] = await tx.insert(tenants).values({ slug: company.slug }).returning();
+    const [tenant] = (await tx.execute<{id:number}>(sql`INSERT INTO tenants(slug) VALUES (${company.slug}) RETURNING id`)).rows;
     await tx.insert(tenantFeatures).values({ tenantId: tenant.id, policy: { ...defaultPolicy(), plan } });
     await scopePlatformTx(tx, tenant.id);
     await ensureSeeded(company, tx);

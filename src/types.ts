@@ -128,6 +128,9 @@ export interface LetterRecord {
 }
 
 export interface UserProfile {
+  customRoleId?: string | null;
+  customRoleName?: string;
+  grants?: import('./lib/roleAccess.ts').Action[];
   platformOperator?: boolean;
   tenant?: { id: number; slug: string; features: import('./lib/plans.ts').Features };
   id: number;

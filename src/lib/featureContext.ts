@@ -7,3 +7,8 @@ export function useFeatures() {
   if (!enabled) throw new Error('Pengaturan perusahaan belum tersedia.');
   return enabled;
 }
+
+export const GrantContext = createContext<readonly import('./roleAccess.ts').Action[]>([]);
+export function useGrants() {
+  return useContext(GrantContext);
+}

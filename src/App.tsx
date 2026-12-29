@@ -1,6 +1,9 @@
+import { AccountSecurity } from './components/AccountSecurity.tsx';
+import { ShieldCheck as SecurityIcon } from 'lucide-react';
+import { admins, editors, reviewers, roleFeatures, superAdmins } from './lib/roleAccess.ts';
 import { PlatformView } from './components/PlatformView.tsx';
 import { SubscriptionView } from './components/SubscriptionView.tsx';
-import { FeatureContext } from './lib/featureContext.ts';
+import { FeatureContext, GrantContext } from './lib/featureContext.ts';
 import { auth } from './lib/firebase.ts';
 /**
  * @license
@@ -68,6 +71,7 @@ type NavPage =
   | 'REPORTS'
   | 'AUDIT_TRAIL'
   | 'USER_MANAGEMENT'
+  | 'SECURITY'
   | 'SETTINGS'
   | 'NOT_FOUND';
 
@@ -166,6 +170,19 @@ export default function App() {
 
   useEffect(() => {
     loadMasterAndProfile();
+    const expired=()=>{
+      guard.saved();
+      setAuthToken(null);
+      setSelectedLetterId(null);
+      setCurrentUser(null);
+      setIsAuthenticated(false);
+      setActivePage('DASHBOARD');
+      setGlobalSearchQuery('');
+      setArchiveFilters(undefined);
+      setToast(null);
+    };
+    window.addEventListener('session-expired',expired);
+    return ()=>window.removeEventListener('session-expired',expired);
   }, []);
 
   const handleInstantRoleSwitch = async (uid: string) => {
@@ -259,12 +276,14 @@ export default function App() {
   }
 
   const role = currentUser.roleCode;
-  const enabled = currentUser.tenant!.features;
+  const grants = currentUser.grants ?? [];
+  const features = roleFeatures(role, currentUser.tenant!.features);
+  const enabled = grants.includes('report:export') ? features : { ...features, csv:false, excel:false, print:false, json:false };
   const firstCategory = (['OUTGOING','INCOMING','INTERNAL'] as const).find(key => enabled[key]);
-  const canCreateLetter = role !== 'AUDITOR' && !!firstCategory;
-  const canReport = currentUser.tenant?.features.reports === true;
-  const canViewAudit = currentUser.tenant?.features.auditTrail === true && role !== 'STAFF';
-  const canManageUsers = role === 'SUPER_ADMIN' || role === 'ADMIN_GA_HRD';
+  const canCreateLetter = editors.includes(role) && grants.includes('letter:create') && !!firstCategory;
+  const canReport = grants.includes('report:view') && currentUser.tenant?.features.reports === true;
+  const canViewAudit = grants.includes('audit:view') && currentUser.tenant?.features.auditTrail === true && reviewers.includes(role);
+  const canManageUsers = admins.includes(role) && grants.includes('user:view');
 
   const navigateTo = (page: NavPage, query = '', saved = false, filters?: ArchiveFilters) => {
     if (!saved && !guard.canLeave()) return false;
@@ -288,7 +307,7 @@ export default function App() {
   };
 
   return (
-    <FeatureContext.Provider value={enabled}>
+    <GrantContext.Provider value={grants}><FeatureContext.Provider value={enabled}>
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row text-slate-900">
       {/* Toast Notification */}
       {toast && (
@@ -531,7 +550,7 @@ export default function App() {
                 </button>
               )}
 
-              <button
+              {superAdmins.includes(role) && <button
                 type="button"
                 onClick={() => navigateTo('SETTINGS')}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors cursor-pointer ${
@@ -542,7 +561,7 @@ export default function App() {
               >
                 <Settings className="w-4 h-4 shrink-0" />
                 <span>Pengaturan & Uji Sistem</span>
-              </button>
+              </button>}
             </div>
           </nav>
         </div>
@@ -552,10 +571,13 @@ export default function App() {
           <div className="text-xs">
             <div className="font-semibold text-white truncate">{currentUser.name}</div>
             <div className="text-[11px] font-mono text-blue-400">
-              {ROLE_LABELS[currentUser.roleCode]}
+              {currentUser.customRoleName || ROLE_LABELS[currentUser.roleCode]}
             </div>
           </div>
 
+          <button type="button" aria-current={activePage==='SECURITY'?'page':undefined}
+            className="flex items-center justify-center w-full gap-2 text-sm text-blue-100 hover:text-white"
+            onClick={()=>navigateTo('SECURITY')}><SecurityIcon size={16}/>Keamanan Akun</button>
           <div className="text-blue-200"><InstallApp /></div>
           <button
             type="button"
@@ -646,9 +668,10 @@ export default function App() {
           return true;
         }} />
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+          {activePage === 'SECURITY' && <AccountSecurity demo={currentUser.isDemo} />}
           {activePage === 'DASHBOARD' && (
             <DashboardView
-              canViewAudit={canViewAudit}
+              canViewAudit={canViewAudit && admins.includes(role)}
               canCreate={canCreateLetter}
               dataRevision={dataRevision}
               departments={departments}
@@ -763,7 +786,7 @@ export default function App() {
             />
           )}
 
-          {activePage === 'USER_MANAGEMENT' && (
+          {canManageUsers && activePage === 'USER_MANAGEMENT' && (
             <AuditAndSystemView key={archiveNavigation}
               mode="USERS"
               departments={departments}
@@ -772,7 +795,7 @@ export default function App() {
             />
           )}
 
-          {activePage === 'SETTINGS' && (
+          {superAdmins.includes(role) && activePage === 'SETTINGS' && (
             <AuditAndSystemView
               mode="SETTINGS"
               departments={departments}
@@ -819,6 +842,6 @@ export default function App() {
         />
       )}
     </div>
-    </FeatureContext.Provider>
+    </FeatureContext.Provider></GrantContext.Provider>
   );
 }

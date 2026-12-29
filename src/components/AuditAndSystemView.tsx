@@ -1,3 +1,5 @@
+import { CustomRoles } from './CustomRoles.tsx';
+import { superAdmins, baseLabels, type CustomRole } from '../lib/roleAccess.ts';
 import { officeTimeZone } from '../lib/letterDates.ts';
 import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
@@ -60,6 +62,9 @@ export function AuditAndSystemView({
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
   const [uPassword, setUPassword] = useState('');
+  const [customRoles, setCustomRoles] = useState<CustomRole[]>([]);
+  const [customRoleId, setCustomRoleId] = useState<string | null>(null);
+  const [managingRoles, setManagingRoles] = useState(false);
   const [uRole, setURole] = useState<RoleCode>('STAFF');
   const [uDeptId, setUDeptId] = useState<string>('');
   const [uActive, setUActive] = useState(true);
@@ -81,6 +86,7 @@ export function AuditAndSystemView({
     setUEmail('');
     setUPassword('');
     setURole('STAFF');
+    setCustomRoleId(null);
     setUActive(true);
     setUDeptId('');
   };
@@ -117,10 +123,12 @@ export function AuditAndSystemView({
     try {
       const res = await apiRequest<{
         users: UserProfile[];
+        customRoles: CustomRole[];
         roles: typeof rolesList;
         permissions: typeof permissionsList;
       }>('/api/users');
       setUsersList(res.users);
+      setCustomRoles(res.customRoles);
       setRolesList(res.roles);
       setPermissionsList(res.permissions);
     } catch {
@@ -154,9 +162,10 @@ export function AuditAndSystemView({
           body: JSON.stringify({
             name: uName.trim(),
             roleCode: uRole,
+            customRoleId,
             departmentId: uDeptId ? Number(uDeptId) : null,
             isActive: uActive,
-            newPassword: uPassword.trim() ? uPassword.trim() : undefined,
+            newPassword: uPassword || undefined,
           }),
         });
         onToast('Hak akses & profil pengguna berhasil diperbarui.');
@@ -168,6 +177,7 @@ export function AuditAndSystemView({
             email: uEmail.trim(),
             password: uPassword,
             roleCode: uRole,
+            customRoleId,
             departmentId: uDeptId ? Number(uDeptId) : null,
             isActive: uActive,
           }),
@@ -212,8 +222,9 @@ export function AuditAndSystemView({
               Jejak Audit Sistem (Immutable Audit Trail)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Mencatat seluruh aktivitas login, pembuatan draft, penerbitan nomor surat, pembatalan,
-              lampiran, dan perubahan konfigurasi beserta nilai sebelum & sesudah perubahan.
+              {userRole === 'AUDITOR'
+                ? 'Ringkasan menampilkan waktu, pengguna, dan jenis aktivitas. Isi dokumen dan rincian perubahan disembunyikan.'
+                : 'Riwayat login, surat, lampiran, dan konfigurasi beserta nilai sebelum dan sesudah perubahan.'}
             </p>
           </div>
 
@@ -225,7 +236,7 @@ export function AuditAndSystemView({
                 value={auditSearch}
                 onChange={(e) => setAuditSearch(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && applyAuditSearch()}
-                placeholder="Cari pengguna, nomor, aktivitas..."
+                placeholder={userRole === 'AUDITOR' ? 'Cari pengguna atau ID' : 'Cari pengguna, nomor, aktivitas...'}
                 className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
               />
             </div>
@@ -382,6 +393,9 @@ export function AuditAndSystemView({
   // ============================================================================
   if (mode === 'USERS') {
     const isSuperAdmin = userRole === 'SUPER_ADMIN';
+    if (isSuperAdmin && managingRoles) return <CustomRoles roles={customRoles}
+      members={id=>usersList.filter(user=>user.customRoleId===id).length}
+      back={()=>setManagingRoles(false)} refresh={loadUsers} notify={onToast} />;
     return (
       <div inert={savingUser} className="space-y-6">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -392,6 +406,8 @@ export function AuditAndSystemView({
             Pembatasan akses ditegakkan langsung di sisi server (backend middleware) sesuai peran
             Super Admin, Admin HRD/GA, Staff, dan Auditor.
           </p>
+          {isSuperAdmin && <button type="button" className="mt-3 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold"
+            onClick={()=>{if(guard.canLeave()){resetUser();setManagingRoles(true)}}}>Kelola peran khusus</button>}
         </div>
 
         {userError && (
@@ -447,6 +463,10 @@ export function AuditAndSystemView({
                 <input
                   type="password"
                   required={!editingUserId}
+                  minLength={12}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  placeholder="Minimal 12 karakter"
                   value={uPassword}
                   onChange={(e) => setUPassword(e.target.value)}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
@@ -458,14 +478,21 @@ export function AuditAndSystemView({
                   Peran (Role RBAC)
                 </label>
                 <select
-                  value={uRole}
-                  onChange={(e) => setURole(e.target.value as RoleCode)}
+                  aria-label="Peran pengguna"
+                  value={customRoleId ?? uRole}
+                  onChange={(e) => {
+                    const role = customRoles.find(item => item.id === e.target.value);
+                    setCustomRoleId(role?.id ?? null);
+                    setURole(role?.base ?? e.target.value as RoleCode);
+                  }}
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
                 >
                   <option value="SUPER_ADMIN">SUPER_ADMIN (Super Admin)</option>
                   <option value="ADMIN_GA_HRD">ADMIN_GA_HRD (Admin HRD / GA / Sekretariat)</option>
                   <option value="STAFF">STAFF (Staff Departemen)</option>
                   <option value="AUDITOR">AUDITOR (Viewer / Auditor)</option>
+                  {customRoles.length>0 && <optgroup label="Peran khusus">{customRoles.map(role =>
+                    <option key={role.id} value={role.id}>{role.name} · {baseLabels[role.base]}</option>)}</optgroup>}
                 </select>
               </div>
 
@@ -474,11 +501,12 @@ export function AuditAndSystemView({
                   Departemen
                 </label>
                 <select
+                  required={uRole === 'STAFF'}
                   value={uDeptId}
                   onChange={(e) => setUDeptId(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
                 >
-                  <option value="">Lintas Departemen / Korporat</option>
+                  <option value="">{uRole === 'STAFF' ? 'Pilih departemen' : 'Lintas Departemen / Korporat'}</option>
                   {departments.map((d) => (
                     <option key={d.id} value={String(d.id)}>
                       {d.code} — {d.name}
@@ -543,7 +571,7 @@ export function AuditAndSystemView({
                         </div>
                         <div className="text-[11px] font-mono text-slate-500">{u.email}</div>
                       </td>
-                      <td className="py-3 px-4 font-mono font-bold text-blue-700">{u.roleCode}</td>
+                      <td className="py-3 px-4 font-mono font-bold text-blue-700">{customRoles.find(role=>role.id===u.customRoleId)?.name ?? u.roleCode}</td>
                       <td className="py-3 px-4 text-slate-700">
                         {u.department ? `${u.department.code} - ${u.department.name}` : 'Korporat'}
                       </td>
@@ -565,6 +593,7 @@ export function AuditAndSystemView({
                               setUName(u.name);
                               setUEmail(u.email);
                               setURole(u.roleCode);
+                              setCustomRoleId(u.customRoleId ?? null);
                               setUDeptId(u.departmentId ? String(u.departmentId) : '');
                               setUActive(u.isActive);
                             }}
@@ -585,7 +614,7 @@ export function AuditAndSystemView({
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
                 <h4 className="text-xs font-bold text-slate-900">
-                  Matriks Hak Akses (Role-Permission Matrix)
+                  Batas Izin Peran Bawaan
                 </h4>
               </div>
               <table className="w-full text-left border-collapse text-xs">
@@ -635,7 +664,7 @@ export function AuditAndSystemView({
           </p>
         </div>
 
-        {userRole !== 'STAFF' && <button
+        {superAdmins.includes(userRole) && <button
           type="button"
           disabled={runningTests}
           onClick={handleRunIntegrationTests}

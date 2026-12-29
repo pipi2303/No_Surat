@@ -1,3 +1,4 @@
+import { PublicError } from '../lib/publicError.ts';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import CFB from 'cfb';
@@ -72,5 +73,5 @@ export function validateAttachment(file: { originalname: string; mimetype: strin
   } catch {
     // Reject malformed container offsets and invalid compressed data.
   }
-  throw new Error('Isi, format, atau ekstensi berkas tidak sesuai. Gunakan PDF, DOC, DOCX, JPG, atau PNG yang valid.');
+  throw new PublicError('Isi, format, atau ekstensi berkas tidak sesuai. Gunakan PDF, DOC, DOCX, JPG, atau PNG yang valid.');
 }

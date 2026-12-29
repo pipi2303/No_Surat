@@ -1,3 +1,5 @@
+import { useGrants } from '../lib/featureContext.ts';
+import { editors } from '../lib/roleAccess.ts';
 import { useFeatures } from '../lib/featureContext.ts';
 import { officeYear } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
@@ -72,6 +74,7 @@ export function LettersListView({
   onNavigateCreate,
 }: LettersListViewProps) {
   const enabled = useFeatures();
+  const grants = useGrants();
   const [search, setSearch] = useState(externalSearchQuery);
   const [category, setCategory] = useState<string>(fixedCategory);
   const [departmentId, setDepartmentId] = useState(initial?.departmentId || '');
@@ -194,7 +197,7 @@ export function LettersListView({
   };
 
   const headerMeta = CATEGORY_TITLES[fixedCategory] || CATEGORY_TITLES.ALL;
-  const canCreate = userRole !== 'AUDITOR' && (fixedCategory === 'ALL'
+  const canCreate = grants.includes('letter:create') && editors.includes(userRole) && (fixedCategory === 'ALL'
     ? enabled.INCOMING || enabled.INTERNAL || enabled.OUTGOING : enabled[fixedCategory]);
 
   return (

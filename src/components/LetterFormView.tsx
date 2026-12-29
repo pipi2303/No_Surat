@@ -1,3 +1,4 @@
+import { useGrants } from '../lib/featureContext.ts';
 import { useFeatures } from '../lib/featureContext.ts';
 import { applicableRules, officeDate } from '../lib/letterDates.ts';
 import { useFormGuard } from '../lib/formGuard.ts';
@@ -55,6 +56,7 @@ export function LetterFormView({
   onCancel,
 }: LetterFormViewProps) {
   const enabled = useFeatures();
+  const grants = useGrants();
   const activeDepts = departments.filter((d) => d.isActive);
   const activeClass = classifications.filter((c) => c.isActive);
 
@@ -556,7 +558,7 @@ export function LetterFormView({
               />
             </div>
 
-            {enabled.attachments && <div>
+            {enabled.attachments && grants.includes('attachment:upload') && <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Lampiran Dokumen (PDF, DOCX, JPG, PNG — Maks 10MB)
               </label>
@@ -602,8 +604,9 @@ export function LetterFormView({
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <Info className="w-4 h-4 text-blue-700 shrink-0" />
             <span>
-              Draft belum mengalokasikan nomor urut. Registrasi langsung mengunci nomor urut secara
-              permanen.
+              {grants.includes('letter:register')
+                ? 'Draft belum mengalokasikan nomor urut. Registrasi langsung mengunci nomor urut secara permanen.'
+                : 'Simpan sebagai draft. Pengguna dengan izin penerbitan dapat mendaftarkan nomor resmi.'}
             </span>
           </div>
 
@@ -618,7 +621,7 @@ export function LetterFormView({
               <span>Simpan sebagai Draft</span>
             </button>
 
-            <button
+            {grants.includes('letter:register') && <button
               type="button"
               disabled={submitting}
               onClick={() => handleSubmit('REGISTER')}
@@ -628,7 +631,7 @@ export function LetterFormView({
               <span>
                 {submitting ? 'Memproses...' : 'Terbitkan & Daftarkan Nomor Resmi'}
               </span>
-            </button>
+            </button>}
           </div>
         </div>
       </div>

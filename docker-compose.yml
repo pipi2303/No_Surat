@@ -1,67 +1,113 @@
-version: '3.9'
+x-app: &app
+  build: .
+  user: "1000:1000"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 192
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
 
 services:
   postgres:
-    image: mirror.gcr.io/library/postgres:16-alpine
-    container_name: nosurat_db
+    image: postgres:16-alpine
+    container_name: ${DB_CONTAINER:-nosurat_db}
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${SQL_DB_NAME}
-      POSTGRES_USER: ${SQL_USER}
-      POSTGRES_PASSWORD: ${SQL_PASSWORD}
+      POSTGRES_DB: ${SQL_DB_NAME:?Set SQL_DB_NAME}
+      POSTGRES_USER: ${SQL_USER:?Set SQL_USER}
+      POSTGRES_PASSWORD: ${SQL_PASSWORD:?Set SQL_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     volumes:
       - pg_data:/var/lib/postgresql/data
-    networks:
-      - internal
+    networks: [internal]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${SQL_USER} -d ${SQL_DB_NAME}"]
-      interval: 10s
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
       timeout: 5s
-      retries: 5
-      start_period: 20s
+      retries: 12
 
-  app:
-    build: .
-    container_name: nosurat_app
-    restart: unless-stopped
-    ports:
-      - "${APP_PORT:-8080}:3000"
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["node","--import","tsx","src/db/migrate.ts"]
+    healthcheck:
+      disable: true
     environment:
       NODE_ENV: production
-      INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-admin@nosurat.local}
-      PLATFORM_OWNER_UID: ${PLATFORM_OWNER_UID:-}
-      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
-      PORT: 3000
       SQL_HOST: postgres
       SQL_DB_NAME: ${SQL_DB_NAME}
       SQL_USER: ${SQL_USER}
       SQL_PASSWORD: ${SQL_PASSWORD}
+      SQL_WEB_PASSWORD: ${SQL_WEB_PASSWORD:?Set a separate SQL_WEB_PASSWORD}
+      INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-admin@nosurat.local}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+    networks: [internal]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  prepare-uploads:
+    image: node:24-alpine
+    network_mode: none
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    command: ["chown","-h","1000:1000","/uploads"]
+    volumes:
+      - uploads_data:/uploads
+
+  app:
+    <<: *app
+    container_name: ${APP_CONTAINER:-nosurat_app}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:3000"
+    environment:
+      NODE_ENV: production
+      PLATFORM_OWNER_UID: ${PLATFORM_OWNER_UID:-}
+      PORT: 3000
+      SQL_HOST: postgres
+      SQL_DB_NAME: ${SQL_DB_NAME}
+      SQL_USER: nosurat_web
+      SQL_PASSWORD: ${SQL_WEB_PASSWORD:?Set a separate SQL_WEB_PASSWORD}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
       GCS_BUCKET: ${GCS_BUCKET:-}
-      APP_URL: ${APP_URL:-}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?Set MFA_ENCRYPTION_KEY}
+      MFA_REQUIRE_ADMINS: "true"
+      APP_URL: ${APP_URL:?Set public HTTPS APP_URL}
       RESET_MAIL_PROVIDER: ${RESET_MAIL_PROVIDER:-gmail}
       GMAIL_USER: ${GMAIL_USER:-pinus.admin888@gmail.com}
       GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
       TENANT_RESET_SMTP: ${TENANT_RESET_SMTP:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESET_EMAIL_FROM: ${RESET_EMAIL_FROM:-}
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
     volumes:
       - uploads_data:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
-    networks:
-      - internal
-    healthcheck:
-      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/api/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
-      interval: 15s
-      timeout: 10s
-      retries: 5
-      start_period: 90s
+      migrate:
+        condition: service_completed_successfully
+      prepare-uploads:
+        condition: service_completed_successfully
+    networks: [internal, outbound]
+    stop_grace_period: 35s
 
 networks:
   internal:
-    driver: bridge
+    internal: true
+  outbound: {}
 
 volumes:
   pg_data:

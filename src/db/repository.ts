@@ -1,3 +1,4 @@
+import { PublicError } from '../lib/publicError.ts';
 import { checkWrite, PlanError } from './limits.ts';
 import { applicableRules, officeDate, officeYear } from '../lib/letterDates.ts';
 import crypto from 'crypto';
@@ -36,11 +37,13 @@ export function verifyPassword(password: string, stored: string): boolean {
   if (stored.includes(':')) {
     const [salt, hash] = stored.split(':');
     const expected = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
-    return expected === hash;
+    const storedHash=Buffer.from(hash??'','hex');
+    return storedHash.length===64 && crypto.timingSafeEqual(Buffer.from(expected,'hex'),storedHash);
   }
   // ponytail: legacy static-salt fallback; migrated automatically on next login
   const legacy = crypto.pbkdf2Sync(password, 'olms_enterprise_salt_v1', 1000, 64, 'sha512').toString('hex');
-  return legacy === stored;
+  const legacyHash=Buffer.from(stored,'hex');
+  return legacyHash.length===64 && crypto.timingSafeEqual(Buffer.from(legacy,'hex'),legacyHash);
 }
 
 export function getRomanMonth(monthNumber1To12: number): string {
@@ -181,7 +184,7 @@ export async function ensureSeeded(company?: { name: string; code: string; email
         {
           code: 'AUDITOR',
           name: 'Viewer / Auditor',
-          description: 'Akses baca seluruh arsip surat, laporan rekapitulasi, dan jejak audit tanpa hak modifikasi data.',
+          description: 'Baca arsip publik dan internal, laporan dan ringkasan audit.',
         },
       ])
       .onConflictDoNothing()
@@ -214,12 +217,6 @@ export async function ensureSeeded(company?: { name: string; code: string; email
           name: 'Kelola Master Data & Aturan Penomoran',
           module: 'Master Data',
           roleCodes: JSON.stringify(['SUPER_ADMIN', 'ADMIN_GA_HRD']),
-        },
-        {
-          code: 'report:export',
-          name: 'Lihat & Ekspor Laporan Administrasi',
-          module: 'Laporan',
-          roleCodes: JSON.stringify(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'STAFF', 'AUDITOR']),
         },
         {
           code: 'audit:view',
@@ -702,7 +699,7 @@ export async function ensureSeeded(company?: { name: string; code: string; email
     }
 
   } catch (error) {
-    console.error('Failed to seed initial data:', error);
+    console.error('Failed to seed initial data:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error('Failed to initialize database seed data.', { cause: error });
   }
 }
@@ -748,7 +745,7 @@ export async function getUserByUid(uid: string) {
     const rows = await db.select().from(users).where(eq(users.uid, uid));
     return rows[0] || null;
   } catch (error) {
-    console.error('Database query failed in getUserByUid:', error);
+    console.error('Database query failed in getUserByUid:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error('Gagal mengambil data pengguna.', { cause: error });
   }
 }
@@ -765,14 +762,12 @@ export async function authenticateWithCredentials(email: string, passwordPlain: 
       return null;
     }
     // Migrate legacy static-salt hash to per-user random salt on successful login
-    const updateFields: Record<string, unknown> = { lastLoginAt: new Date(), updatedAt: new Date() };
     if (user.passwordHash && !user.passwordHash.includes(':')) {
-      updateFields.passwordHash = hashPassword(passwordPlain);
+      await tx.update(users).set({passwordHash: hashPassword(passwordPlain), updatedAt: new Date()}).where(eq(users.id, user.id));
     }
-    await tx.update(users).set(updateFields).where(eq(users.id, user.id));
     return user;
   } catch (error) {
-    console.error('Database query failed in authenticateWithCredentials:', error);
+    console.error('Database query failed in authenticateWithCredentials:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error('Gagal melakukan autentikasi kredensial.', { cause: error });
   }
 }
@@ -788,13 +783,13 @@ export function validateRule(input: RuleInput, others: Pick<Rule, 'isActive' | '
   if (['LETTER_TYPE', 'DEPT_AND_TYPE'].includes(input.scopeType)) required.push('{TYPE}');
   if (input.resetPeriod !== 'NEVER') required.push('{YEAR}');
   for (const token of required) {
-    if (!template.includes(token)) throw new Error('Format nomor wajib memuat ' + token);
+    if (!template.includes(token)) throw new PublicError('Format nomor wajib memuat ' + token);
   }
   if (input.resetPeriod === 'MONTHLY' && !/\{(ROMAN_MONTH|MONTH)\}/.test(template)) {
-    throw new Error('Reset bulanan membutuhkan {MONTH} atau {ROMAN_MONTH}.');
+    throw new PublicError('Reset bulanan membutuhkan {MONTH} atau {ROMAN_MONTH}.');
   }
   const conflict = others.find(r => r.isActive && r.formatTemplate.replaceAll('/', r.separator) === template);
-  if (conflict) throw new Error('Format nomor sama dengan aturan aktif: ' + conflict.name);
+  if (conflict) throw new PublicError('Format nomor sama dengan aturan aktif: ' + conflict.name);
 }
 
 type Reader = Pick<typeof db, 'select'>;
@@ -804,7 +799,7 @@ async function selectRule(reader: Reader, category: string, date: string, id?: n
     .orderBy(numberingRules.id);
   const matches = applicableRules(rules, category, date);
   const rule = id != null ? matches.find(r => r.id === id) : matches.find(r => r.id === preferred) ?? matches[0];
-  if (!rule) throw new Error('Aturan penomoran tidak berlaku pada tanggal atau kategori surat ini.');
+  if (!rule) throw new PublicError('Aturan penomoran tidak berlaku pada tanggal atau kategori surat ini.');
   validateRule(rule);
   return rule;
 }
@@ -814,23 +809,23 @@ export function validatePublication(data: {
   sender: string; recipient: string; destination: string; letterDate: string; registrationDate: string;
 }) {
   if (data.category === 'INCOMING' && (data.externalOriginalNumber?.trim().length ?? 0) < 2) {
-    throw new Error('Lengkapi nomor asli pengirim melalui Edit Informasi sebelum menerbitkan surat masuk.');
+    throw new PublicError('Lengkapi nomor asli pengirim melalui Edit Informasi sebelum menerbitkan surat masuk.');
   }
   if ([data.subject, data.summary].some(v => v.trim().length < 5) ||
       [data.sender, data.recipient, data.destination].some(v => v.trim().length < 2)) {
-    throw new Error('Lengkapi informasi surat sebelum penerbitan.');
+    throw new PublicError('Lengkapi informasi surat sebelum penerbitan.');
   }
   for (const value of [data.letterDate, data.registrationDate]) {
     const date = new Date(value);
     if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
-      throw new Error('Tanggal surat atau registrasi tidak valid.');
+      throw new PublicError('Tanggal surat atau registrasi tidak valid.');
     }
   }
 }
 
 async function checkNumber(reader: Reader, value: string) {
   const [used] = await reader.select({ id: letters.id }).from(letters).where(eq(letters.officialNumber, value));
-  if (used) throw new Error('Nomor sudah digunakan. Periksa konflik format pada Aturan Penomoran.');
+  if (used) throw new PublicError('Nomor sudah digunakan. Periksa konflik format pada Aturan Penomoran.');
 }
 
 export async function previewLetterNumber(params: {
@@ -852,7 +847,7 @@ export async function previewLetterNumber(params: {
     const [comp] = await db.select().from(companySettings);
 
     if (!dept || !lType) {
-      throw new Error('Departemen atau Jenis Surat tidak ditemukan.');
+      throw new PublicError('Departemen atau Jenis Surat tidak ditemukan.');
     }
 
     const rule = await selectRule(db, params.category, params.letterDate, params.numberingRuleId);
@@ -894,7 +889,8 @@ export async function previewLetterNumber(params: {
       components,
     };
   } catch (error) {
-    console.error('Failed to preview letter number:', error);
+    console.error('Failed to preview letter number:', process.env.NODE_ENV === 'production' ? undefined : error);
+    if (error instanceof PublicError) throw error;
     throw new Error(
       error instanceof Error ? error.message : 'Gagal membuat pratinjau nomor surat.',
       { cause: error }
@@ -902,14 +898,14 @@ export async function previewLetterNumber(params: {
   }
 }
 
-export const staffLevels = ['PUBLIC', 'INTERNAL'];
+export const visibleLevels = ['PUBLIC', 'INTERNAL'];
 
-export function staffClassificationFilter() {
+export function visibleClassificationFilter() {
   return inArray(letters.classificationId, db.select({ id: letterClassifications.id })
-    .from(letterClassifications).where(inArray(letterClassifications.confidentialityLevel, staffLevels)));
+    .from(letterClassifications).where(inArray(letterClassifications.confidentialityLevel, visibleLevels)));
 }
 
-export class DuplicateRequestError extends Error {}
+export class DuplicateRequestError extends PublicError {}
 
 export async function createOrRegisterLetter(params: {
   requestKey?: string;
@@ -945,7 +941,7 @@ export async function createOrRegisterLetter(params: {
             throw new DuplicateRequestError('Permintaan ini sudah tersimpan dengan isian berbeda. Periksa arsip surat.');
           }
           const [saved] = await tx.select().from(letters).where(and(eq(letters.id, prior.letterId),
-            userRole === 'STAFF' ? and(eq(letters.departmentId, params.departmentId), staffClassificationFilter()) : undefined));
+            userRole === 'STAFF' ? and(eq(letters.departmentId, params.departmentId), visibleClassificationFilter()) : undefined));
           if (!saved) throw new DuplicateRequestError('Surat tidak dapat diakses lagi.');
           return saved;
         }
@@ -966,7 +962,7 @@ export async function createOrRegisterLetter(params: {
       const [comp] = await tx.select().from(companySettings);
 
       if (!dept || !lType || !lClass) {
-        throw new Error('Data Departemen, Jenis Surat, atau Klasifikasi tidak valid.');
+        throw new PublicError('Data Departemen, Jenis Surat, atau Klasifikasi tidak valid.');
       }
 
       const { year, month } = parseLetterDateParts(params.letterDate);
@@ -1086,7 +1082,8 @@ export async function createOrRegisterLetter(params: {
   } catch (error) {
     if (error instanceof DuplicateRequestError) throw error;
     if (error instanceof PlanError) throw error;
-    console.error('Transaction failed in createOrRegisterLetter:', error);
+    console.error('Transaction failed in createOrRegisterLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
+    if (error instanceof PublicError) throw error;
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menyimpan atau menerbitkan surat.',
       { cause: error }
@@ -1107,14 +1104,14 @@ export async function publishDraftLetter(params: {
       const existingRows = await tx.select().from(letters).where(eq(letters.id, params.letterId)).for('update');
       const existing = existingRows[0];
       if (!existing) {
-        throw new Error('Surat tidak ditemukan.');
+        throw new PublicError('Surat tidak ditemukan.');
       }
       if (params.restrictedDepartment != null && existing.departmentId !== params.restrictedDepartment) {
-        throw new Error('Departemen surat telah berubah.');
+        throw new PublicError('Departemen surat telah berubah.');
       }
       await checkWrite(tx, existing.category, 'registrations');
       if (existing.status !== 'DRAFT') {
-        throw new Error('Hanya surat berstatus Draft yang dapat diterbitkan nomor resminya.');
+        throw new PublicError('Hanya surat berstatus Draft yang dapat diterbitkan nomor resminya.');
       }
 
       const [dept] = await tx
@@ -1131,8 +1128,8 @@ export async function publishDraftLetter(params: {
         .where(eq(letterClassifications.id, existing.classificationId));
       const [comp] = await tx.select().from(companySettings);
 
-      if (params.userRole === 'STAFF' && !staffLevels.includes(lClass.confidentialityLevel)) {
-        throw new Error('Klasifikasi surat tidak dapat diakses.');
+      if (params.userRole === 'STAFF' && !visibleLevels.includes(lClass.confidentialityLevel)) {
+        throw new PublicError('Klasifikasi surat tidak dapat diakses.');
       }
       validatePublication(existing);
       const rule = await selectRule(tx, existing.category, existing.letterDate, params.numberingRuleId, existing.numberingRuleId);
@@ -1216,7 +1213,8 @@ export async function publishDraftLetter(params: {
     });
   } catch (error) {
     if (error instanceof PlanError) throw error;
-    console.error('Transaction failed in publishDraftLetter:', error);
+    console.error('Transaction failed in publishDraftLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
+    if (error instanceof PublicError) throw error;
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menerbitkan nomor surat dari draft.',
       { cause: error }
@@ -1245,15 +1243,15 @@ export async function updateLetterDetails(params: {
   try {
     return await db.transaction(async tx => {
       const existingRows = await tx.select().from(letters).where(and(eq(letters.id, params.letterId),
-        params.userRole === 'STAFF' ? and(eq(letters.departmentId, params.restrictedDepartment!), staffClassificationFilter()) : undefined
+        params.userRole === 'STAFF' ? and(eq(letters.departmentId, params.restrictedDepartment!), visibleClassificationFilter()) : undefined
       )).for('update');
       const existing = existingRows[0];
       if (!existing) {
-        throw new Error('Surat tidak ditemukan.');
+        throw new PublicError('Surat tidak ditemukan.');
       }
       await checkWrite(tx, existing.category);
       if (existing.status === 'CANCELLED') {
-        throw new Error('Surat yang telah dibatalkan tidak dapat diubah kembali.');
+        throw new PublicError('Surat yang telah dibatalkan tidak dapat diubah kembali.');
       }
 
       // If REGISTERED, officialNumber and numbering components remain immutable
@@ -1269,7 +1267,7 @@ export async function updateLetterDetails(params: {
 
       if (existing.category === 'INCOMING' && params.externalOriginalNumber !== undefined) {
         if (existing.status === 'REGISTERED' && params.externalOriginalNumber.trim().length < 2) {
-          throw new Error('Nomor asli pengirim wajib diisi.');
+          throw new PublicError('Nomor asli pengirim wajib diisi.');
         }
         updateData.externalOriginalNumber = params.externalOriginalNumber;
       }
@@ -1289,7 +1287,7 @@ export async function updateLetterDetails(params: {
         .returning();
 
       const updated = updatedRows[0];
-      if (!updated) throw new Error('Status atau departemen surat berubah. Muat ulang surat.');
+      if (!updated) throw new PublicError('Status atau departemen surat berubah. Muat ulang surat.');
 
       await recordAuditLog({
         userUid: params.userUid,
@@ -1307,7 +1305,8 @@ export async function updateLetterDetails(params: {
     });
   } catch (error) {
     if (error instanceof PlanError) throw error;
-    console.error('Failed to update letter details:', error);
+    console.error('Failed to update letter details:', process.env.NODE_ENV === 'production' ? undefined : error);
+    if (error instanceof PublicError) throw error;
     throw new Error(
       error instanceof Error ? error.message : 'Gagal memperbarui data surat.',
       { cause: error }
@@ -1327,11 +1326,11 @@ export async function cancelLetter(params: {
       const existingRows = await tx.select().from(letters).where(eq(letters.id, params.letterId)).for('update');
       const existing = existingRows[0];
       if (!existing) {
-        throw new Error('Surat tidak ditemukan.');
+        throw new PublicError('Surat tidak ditemukan.');
       }
       await checkWrite(tx, existing.category);
       if (existing.status === 'CANCELLED') {
-        throw new Error('Surat ini sudah berstatus Dibatalkan.');
+        throw new PublicError('Surat ini sudah berstatus Dibatalkan.');
       }
 
       // IMPORTANT RULE: Cancelled letter keeps its officialNumber permanently so it is never reused
@@ -1366,7 +1365,8 @@ export async function cancelLetter(params: {
     });
   } catch (error) {
     if (error instanceof PlanError) throw error;
-    console.error('Failed to cancel letter:', error);
+    console.error('Failed to cancel letter:', process.env.NODE_ENV === 'production' ? undefined : error);
+    if (error instanceof PublicError) throw error;
     throw new Error(
       error instanceof Error ? error.message : 'Gagal membatalkan surat.',
       { cause: error }
@@ -1375,7 +1375,7 @@ export async function cancelLetter(params: {
 }
 
 export async function queryLetters(filters: {
-  staffOnly?: boolean;
+  restrictedContent?: boolean;
   report?: boolean;
   sortField?: 'officialNumber' | 'subject' | 'letterDate';
   sortDir?: 'asc' | 'desc';
@@ -1399,7 +1399,7 @@ export async function queryLetters(filters: {
     const offset = (page - 1) * limit;
 
     const conditions = [];
-    if (filters.staffOnly) conditions.push(staffClassificationFilter());
+    if (filters.restrictedContent) conditions.push(visibleClassificationFilter());
     if (filters.category && filters.category !== 'ALL') conditions.push(eq(letters.category, filters.category));
     if (filters.departmentId) conditions.push(eq(letters.departmentId, filters.departmentId));
     if (filters.letterTypeId) conditions.push(eq(letters.letterTypeId, filters.letterTypeId));
@@ -1459,15 +1459,16 @@ export async function queryLetters(filters: {
 
     return { items, total, page, limit, totalPages };
   } catch (error) {
-    console.error('Database query failed in queryLetters:', error);
+    console.error('Database query failed in queryLetters:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error('Gagal memuat daftar surat dari database.', { cause: error });
   }
 }
 
-export async function getLetterDetailById(letterId: number, staffDepartment?: number, fullHistory = false) {
+export async function getLetterDetailById(letterId: number, staffDepartment: number | undefined, restricted: boolean, fullHistory = false) {
   try {
     const rows = await db.select().from(letters).where(and(eq(letters.id, letterId),
-      staffDepartment == null ? undefined : and(eq(letters.departmentId, staffDepartment), staffClassificationFilter())
+      staffDepartment == null ? undefined : eq(letters.departmentId, staffDepartment),
+      restricted ? visibleClassificationFilter() : undefined
     ));
     const row = rows[0];
     if (!row) return null;
@@ -1496,20 +1497,20 @@ export async function getLetterDetailById(letterId: number, staffDepartment?: nu
       classification: lClass || null,
       attachments,
       // Snapshots can contain text from an earlier classification or department.
-      historyLogs: fullHistory && staffDepartment == null ? historyLogs : historyLogs.map(log => ({
+      historyLogs: fullHistory && !restricted ? historyLogs : historyLogs.map(log => ({
         ...log, beforeValueJson: null, afterValueJson: null, metadataJson: null,
         description: 'Aktivitas surat', reason: null,
       })),
     };
   } catch (error) {
-    console.error('Database query failed in getLetterDetailById:', error);
+    console.error('Database query failed in getLetterDetailById:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error('Gagal memuat detail surat.', { cause: error });
   }
 }
 
 export async function getDashboardAnalytics(filters: {
   showAudit: boolean;
-  staffOnly?: boolean;
+  restrictedContent?: boolean;
   year?: string;
   month?: string;
   departmentId?: number;
@@ -1521,7 +1522,7 @@ export async function getDashboardAnalytics(filters: {
 
     // Push year + dept filter to SQL — avoids loading all-time data into memory
     const sqlConds = [];
-    if (filters.staffOnly) sqlConds.push(staffClassificationFilter());
+    if (filters.restrictedContent) sqlConds.push(visibleClassificationFilter());
     if (targetYear !== 'ALL') sqlConds.push(ilike(letters.letterDate, `${targetYear}-%`));
     if (filters.departmentId) sqlConds.push(eq(letters.departmentId, filters.departmentId));
     if (targetMonth) sqlConds.push(ilike(letters.letterDate, `____-${targetMonth}-%`));
@@ -1531,7 +1532,7 @@ export async function getDashboardAnalytics(filters: {
       db.select().from(letters).where(whereLetters).orderBy(desc(letters.letterDate), desc(letters.id)),
       db.select().from(departments),
       db.select().from(letterTypes),
-      filters.staffOnly || !filters.showAudit ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
+      filters.restrictedContent || !filters.showAudit ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
     ]);
 
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
@@ -1614,14 +1615,14 @@ export async function getDashboardAnalytics(filters: {
       recentAudits,
     };
   } catch (error) {
-    console.error('Database query failed in getDashboardAnalytics:', error);
+    console.error('Database query failed in getDashboardAnalytics:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error('Gagal memuat data analitik dashboard.', { cause: error });
   }
 }
 
 export async function ensureInitialAdmin(): Promise<void> {
-  if (process.env.NODE_ENV === 'production' && (!process.env.INITIAL_ADMIN_PASSWORD || process.env.INITIAL_ADMIN_PASSWORD === 'Admin123!')) {
-    console.warn('[INIT] Pembuatan admin awal dilewati. Atur INITIAL_ADMIN_PASSWORD yang unik.');
+  if (process.env.NODE_ENV === 'production' && (!process.env.INITIAL_ADMIN_PASSWORD || process.env.INITIAL_ADMIN_PASSWORD.trim().length < 12 || process.env.INITIAL_ADMIN_PASSWORD.length > 128)) {
+    console.warn('[INIT] Pembuatan admin awal dilewati. Atur INITIAL_ADMIN_PASSWORD unik sepanjang 12–128 karakter.');
     return;
   }
   const email = process.env.INITIAL_ADMIN_EMAIL || 'admin@nosurat.local';

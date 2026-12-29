@@ -111,17 +111,20 @@ export const createPool = () => {
       max: parseInt(process.env.DB_POOL_MAX || '10'),
       connectionTimeoutMillis: 15000,
       idleTimeoutMillis: 30000,
+      statement_timeout: process.env.SQL_USER === 'nosurat_web' ? 30000 : 120000,
+      idle_in_transaction_session_timeout: 60000,
+      lock_timeout: 10000,
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      console.error('Unexpected error on idle SQL pool client', err.name);
     });
   }
   return global._postgresPool;
 };
 
 export const pool = createPool();
-// Only schema, shared role definitions and provisioning use the owner connection.
+// Platform metadata queries run before switching to the transaction-local tenant role.
 export const maintenance = drizzle(pool, { schema });
 
 type Transaction = Parameters<Parameters<typeof maintenance.transaction>[0]>[0];

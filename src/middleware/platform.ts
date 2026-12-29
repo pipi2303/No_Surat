@@ -1,3 +1,4 @@
+import { newPassword } from '../lib/passwordPolicy.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { Router, type Response, type Request } from 'express';
 import { sql } from 'drizzle-orm';
@@ -48,21 +49,7 @@ platform.use(requireAuth, (req: AuthRequest, res, next) => {
 platform.get('/', async (_req, res) => {
   try {
     const { rows } = await pool.query(`
-      SELECT t.slug,t.active,t.status_version,c.company_name,c.company_code,
-        f.policy,f.reports,f.audit_trail,u.members,u.admins,d.departments,r.registrations,s.bytes,i.pending,i.expired
-      FROM tenants t JOIN company_settings c ON c.tenant_id=t.id
-      LEFT JOIN tenant_features f ON f.tenant_id=t.id
-      LEFT JOIN (SELECT tenant_id,count(*) members,
-        count(*) FILTER (WHERE role_code='SUPER_ADMIN' AND NOT is_demo) admins
-        FROM users WHERE is_active GROUP BY tenant_id) u ON u.tenant_id=t.id
-      LEFT JOIN (SELECT tenant_id,count(*) departments FROM departments WHERE is_active GROUP BY tenant_id) d ON d.tenant_id=t.id
-      LEFT JOIN (SELECT tenant_id,count(*) registrations FROM audit_logs WHERE action='REGISTER_LETTER'
-        AND created_at >= (date_trunc('month',now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta')::timestamp
-        GROUP BY tenant_id) r ON r.tenant_id=t.id
-      LEFT JOIN (SELECT tenant_id,sum(file_size) bytes FROM letter_attachments GROUP BY tenant_id) s ON s.tenant_id=t.id
-      LEFT JOIN (SELECT tenant_id,count(*) FILTER (WHERE expires_at>now()) pending,
-        count(*) FILTER (WHERE expires_at<=now()) expired FROM admin_invitations GROUP BY tenant_id) i ON i.tenant_id=t.id
-      ORDER BY t.id DESC`);
+      SELECT * FROM platform_summary ORDER BY id DESC`);
     res.json(
       rows.map((r) => {
         const policy = readPolicy(r);
@@ -204,6 +191,7 @@ platform.put('/:slug/status', async (req: AuthRequest, res) => {
       if (!active) {
         await tx.execute(sql`DELETE FROM login_sessions`);
         await tx.execute(sql`DELETE FROM admin_invitations`);
+        await tx.execute(sql`DELETE FROM password_resets`);
       }
       await tx.execute(sql`UPDATE users SET revoked_before=clock_timestamp()`);
       await platformAudit(
@@ -307,7 +295,7 @@ export async function activateAdmin(req: Request, res: Response) {
     const { token, password, email } = z
       .object({
         token: z.string().regex(/^[a-f0-9]{64}$/),
-        password: z.string().min(12).max(128),
+        password: newPassword,
         email: companyInput.shape.email,
       })
       .strict()

@@ -1,3 +1,5 @@
+import { useGrants } from '../lib/featureContext.ts';
+import { admins, editors } from '../lib/roleAccess.ts';
 import { useFeatures } from '../lib/featureContext.ts';
 import { officeTimeZone } from '../lib/letterDates.ts';
 import { useBeforeUnload } from '../lib/formGuard.ts';
@@ -101,6 +103,7 @@ export function LetterDetailModal({
     }
   }
   const enabled = useFeatures();
+  const grants = useGrants();
   const [letter, setLetter] = useState<LetterRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -120,8 +123,9 @@ export function LetterDetailModal({
   const [actionLoading, setActionLoading] = useState(false);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<number | null>(null);
 
-  const canModify = userRole !== 'AUDITOR';
-  const canCancel = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN_GA_HRD';
+  const canModify = editors.includes(userRole) && grants.includes('letter:edit');
+  const canCancel = admins.includes(userRole) && grants.includes('letter:cancel');
+  const canDeleteAttachment = grants.includes('attachment:delete') && admins.includes(userRole) && enabled.attachments;
 
   const canStartAction = !!letter && enabled[letter.category] && mode === 'view' && !actionLoading && letter?.status !== 'CANCELLED';
   const dirty = isEditing && letter ? (
@@ -270,7 +274,7 @@ export function LetterDetailModal({
   };
 
   const handleDeleteAttachment = async (attId: number, fileName: string) => {
-    if (!canStartAction || !window.confirm(`Hapus lampiran “${fileName}”? Berkas yang dihapus tidak dapat dipulihkan.`)) return;
+    if (!canDeleteAttachment || !canStartAction || !window.confirm(`Hapus lampiran “${fileName}”? Berkas yang dihapus tidak dapat dipulihkan.`)) return;
     setActionLoading(true);
     setError(null);
     try {
@@ -463,7 +467,7 @@ export function LetterDetailModal({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {letter.status === 'DRAFT' && canModify && canStartAction && (
+                  {letter.status === 'DRAFT' && grants.includes('letter:register') && canStartAction && (
                     <button
                       type="button"
                       disabled={actionLoading}
@@ -784,7 +788,7 @@ export function LetterDetailModal({
                     </h4>
                   </div>
 
-                  {enabled.attachments && canModify && canStartAction && (
+                  {enabled.attachments && grants.includes('attachment:upload') && canStartAction && (
                     <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold rounded-lg cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Unggah Lampiran</span>
@@ -826,7 +830,7 @@ export function LetterDetailModal({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          {(['application/pdf', 'image/jpeg', 'image/png'].includes(att.mimeType)) && (
+                          {grants.includes('attachment:download') && (['application/pdf', 'image/jpeg', 'image/png'].includes(att.mimeType)) && (
                             <button
                               type="button"
                               onClick={() =>
@@ -840,15 +844,15 @@ export function LetterDetailModal({
                               <span>Preview</span>
                             </button>
                           )}
-                          <button
+                          {grants.includes('attachment:download') && <button
                             type="button"
                             onClick={() => handleDownloadAttachment(att.id, att.fileName)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-blue-700 bg-blue-50 hover:bg-blue-100 rounded cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5" />
                             <span>Unduh</span>
-                          </button>
-                          {enabled.attachments && canModify && canStartAction && (
+                          </button>}
+                          {canDeleteAttachment && canStartAction && (
                             <button
                               type="button"
                               onClick={() => handleDeleteAttachment(att.id, att.fileName)}

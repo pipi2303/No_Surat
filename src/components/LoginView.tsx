@@ -1,3 +1,4 @@
+import { Authenticator, RecoveryCodes, type Setup } from './Authenticator.tsx';
 import { AuthCard, type AuthMode } from './AuthCard.tsx';
 import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
@@ -59,48 +60,84 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
     setError(null);
   };
 
-  const login = async (account?: DemoAccount) => {
+  type SignedIn = { token: string; user: UserProfile; codes?: string[] };
+  type Challenge = { challenge: 'setup' | 'required'; setup?: Setup };
+  const [pending, setPending] = useState<Challenge | null>(null);
+  const [signed, setSigned] = useState<SignedIn | null>(null);
+  const [googleToken, setGoogleToken] = useState('');
+  const [code, setCode] = useState('');
+
+  const login = async (account?: DemoAccount, useGoogle = false) => {
+    if (loading) return;
     if (account) handleSelectAccountPreset(account);
-    setError(null);
     setLoading(true);
+    setError(null);
     setLoadingUid(account?.uid ?? null);
     try {
       selectTenant(account ? 'main' : company);
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
+      let firebase = googleToken;
+      if (useGoogle) {
+        try {
+          const cred = await signInWithPopup(auth, googleAuthProvider);
+          firebase = await cred.user.getIdToken();
+        } finally {
+          await auth.signOut().catch(() => {});
+        }
+      }
+      const credentials = firebase
+        ? { googleToken: firebase }
+        : account
+          ? { email: account.email, password: demoPassword }
+          : { email: email.trim(), password };
+      const result = await apiRequest<SignedIn | Challenge>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify(
-          account ? { email: account.email, password: demoPassword } : { email: email.trim(), password },
-        ),
+        body: JSON.stringify({
+          ...credentials,
+          code: code.trim() || undefined,
+          ticket: pending?.setup?.ticket,
+        }),
       });
-      await onAuthenticated(res.user, res.token);
+      if ('challenge' in result) {
+        setGoogleToken(firebase);
+        setPending(result);
+        setShowPassword(false);
+        return;
+      }
+      setPending(null);
+      setGoogleToken('');
+      setPassword('');
+      if (result.codes) {
+        setSigned(result);
+        return;
+      }
+      await onAuthenticated(result.user, result.token);
     } catch (err: any) {
-      setError(err.message || 'Gagal masuk. Periksa kembali email dan kata sandi Anda.');
+      setError(err.message || 'Gagal masuk. Silakan coba lagi.');
     } finally {
       setLoading(false);
+      setCode('');
       setLoadingUid(null);
     }
   };
-
-  const handleGoogleSignIn = async () => {
-    setError(null);
+  const handleGoogleSignIn = () => login(undefined, true);
+  async function finish() {
+    if (!signed || loading) return;
     setLoading(true);
     try {
-      selectTenant(company);
-      const cred = await signInWithPopup(auth, googleAuthProvider);
-      const idToken = 'google:' + cred.user.uid;
-      setAuthToken(idToken, null);
-      const meRes = await apiRequest<{ user: UserProfile }>('/api/auth/me');
-      await onAuthenticated(meRes.user, idToken);
-    } catch (err: any) {
-      setAuthToken(null);
-      await auth.signOut().catch(() => {});
-      setError(err.message || 'Autentikasi Google dibatalkan atau belum berhasil.');
+      await onAuthenticated(signed.user, signed.token);
+    } catch {
+      setSigned(null);
+      setError('Silakan masuk kembali dengan Authenticator.');
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   function change(next: AuthMode) {
+    setPending(null);
+    setGoogleToken('');
+    setCode('');
+    setPassword('');
     setMode(next);
     setError(null);
     setShowPassword(false);
@@ -113,7 +150,46 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
           {error}
         </p>
       )}
-      {mode === 'forgot' ? (
+      {signed?.codes ? (
+        <RecoveryCodes codes={signed.codes} done={finish} label="Sudah disimpan, lanjutkan" />
+      ) : pending ? (
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            login();
+          }}
+        >
+          <h2 className="font-bold text-lg">{pending.setup ? 'Aktifkan MFA' : 'Verifikasi dua langkah'}</h2>
+          {pending.setup ? (
+            <Authenticator setup={pending.setup} />
+          ) : (
+            <p>
+              Gunakan kode Authenticator atau satu kode pemulihan. Jika baru memakai kode, tunggu kode
+              berikutnya.
+            </p>
+          )}
+          <label>
+            Kode verifikasi
+            <input
+              autoFocus
+              required
+              autoComplete="one-time-code"
+              inputMode={pending.setup ? 'numeric' : 'text'}
+              maxLength={32}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              disabled={loading}
+            />
+          </label>
+          <button className="auth-submit" disabled={loading}>
+            Verifikasi
+          </button>
+          <button type="button" disabled={loading} className="text-blue-700" onClick={() => change('login')}>
+            Kembali ke login
+          </button>
+        </form>
+      ) : mode === 'forgot' ? (
         <RecoveryForm
           company={company}
           email={email}
@@ -133,8 +209,8 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
                 disabled={loading}
                 className="flex-1 text-left min-w-0"
                 onClick={() => {
-                  handleSelectAccountPreset(acc);
                   change('login');
+                  handleSelectAccountPreset(acc);
                 }}
               >
                 <span className="text-xs text-blue-700">

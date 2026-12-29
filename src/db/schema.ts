@@ -1,5 +1,5 @@
 import { relations, sql } from 'drizzle-orm';
-import { boolean, integer, jsonb, uuid, pgTable, serial, text, timestamp, unique, primaryKey } from 'drizzle-orm/pg-core';
+import { bigint, boolean, integer, jsonb, uuid, pgTable, serial, text, timestamp, unique, primaryKey } from 'drizzle-orm/pg-core';
 
 export const tenants = pgTable('tenants', {
   id: serial('id').primaryKey(),
@@ -35,6 +35,15 @@ export const passwordResets = pgTable('password_resets', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 }, t => [primaryKey({ columns: [t.tenantId, t.uid] })]);
 
+export const customRoles = pgTable('custom_roles', {
+  tenantId: tenantColumn(),
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  base: text('base').notNull().$type<import('../lib/roleAccess.ts').RoleBase>(),
+  grants: jsonb('grants').notNull().$type<import('../lib/roleAccess.ts').Action[]>(),
+  revision: integer('revision').notNull().default(1),
+});
+
 // 1. Users table (uses Firebase Auth UID or Demo Account UID as unique identifier)
 export const users = pgTable('users', {
   tenantId: tenantColumn(),
@@ -44,6 +53,7 @@ export const users = pgTable('users', {
   email: text('email').notNull(),
   revokedBefore: timestamp('revoked_before', { withTimezone: true }),
   passwordHash: text('password_hash').notNull().default(''),
+  customRoleId: uuid('custom_role_id'),
   roleCode: text('role_code').notNull().default('STAFF'), // SUPER_ADMIN | ADMIN_GA_HRD | STAFF | AUDITOR
   departmentId: integer('department_id'),
   isActive: boolean('is_active').notNull().default(true),
@@ -53,7 +63,23 @@ export const users = pgTable('users', {
   updatedAt: timestamp('updated_at').defaultNow(),
 }, t => [unique().on(t.tenantId, t.email)]);
 
+export const accountMfa = pgTable('account_mfa', {
+  tenantId: tenantColumn(),
+  uid: text('uid').notNull(),
+  encryptedSecret: text('encrypted_secret').notNull(),
+  recoveryHashes: jsonb('recovery_hashes').notNull(),
+  lastStep: bigint('last_step', {mode:'number'}).notNull(),
+  failures: integer('failures').notNull().default(0),
+  blockedUntil: timestamp('blocked_until', {withTimezone:true}),
+}, t => [primaryKey({columns:[t.tenantId,t.uid]})]);
+
 export const loginSessions = pgTable('login_sessions', {
+  sessionId: uuid('session_id').notNull().defaultRandom().unique(),
+  createdAt: timestamp('created_at', {withTimezone:true}).notNull().defaultNow(),
+  lastSeen: timestamp('last_seen', {withTimezone:true}).notNull().defaultNow(),
+  provider: text('provider').notNull().default('password'),
+  device: text('device').notNull().default(''),
+  verified: boolean('verified').notNull().default(false),
   tenantId: tenantColumn(),
   tokenHash: text('token_hash').primaryKey(),
   uid: text('uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),

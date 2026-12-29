@@ -1,10 +1,17 @@
+import { eq } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import { customRoles } from '../db/schema.ts';
+import { knownRole, effectiveActions, type Action } from '../lib/roleAccess.ts';
 import { currentTenant } from '../db/tenancy.ts';
-import { sessionUser } from '../lib/sessions.ts';
+import { mandatory } from '../lib/mfa.ts';
+import { activeSession } from '../lib/sessions.ts';
 import { Request, Response, NextFunction } from 'express';
-import { adminAuth } from '../lib/firebase-admin.ts';
-import { googleMember, getUserByUid } from '../db/repository.ts';
+import { getUserByUid } from '../db/repository.ts';
 
 export interface AuthenticatedUser {
+  customRoleId?: string | null;
+  customRoleName?: string;
+  grants?: Action[];
   id: number;
   uid: string;
   name: string;
@@ -17,6 +24,7 @@ export interface AuthenticatedUser {
 
 export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
+  provider?: string;
 }
 
 export function requestToken(req: Request) {
@@ -27,11 +35,28 @@ export function requestToken(req: Request) {
   if (token?.slice(8, 24) === handle.slice(7)) return token;
 }
 
-export const requireAuth = async (
-  req: AuthRequest,
-  res: Response,
-  next: NextFunction
-) => {
+export function permits(action: Action) {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.authUser?.grants?.includes(action))
+      return res.status(403).json({ error: 'Tindakan ini di luar izin peran Anda.' });
+    next();
+  };
+}
+
+async function applyRole(user: AuthenticatedUser, id: string | null) {
+  const { features } = currentTenant();
+  if (!id) {
+    user.grants = effectiveActions(user.roleCode, features);
+    return;
+  }
+  const [role] = await db.select().from(customRoles).where(eq(customRoles.id, id));
+  if (!role || user.roleCode !== role.base) throw new Error('Peran tidak tersedia.');
+  user.customRoleId = id;
+  user.customRoleName = role.name;
+  user.grants = effectiveActions(user.roleCode, features, role.grants);
+}
+
+export const requireAuth = async (req: AuthRequest, res: Response, next: NextFunction) => {
   const token = requestToken(req);
   if (!token) {
     return res.status(401).json({ error: 'Tidak terautentikasi: Token akses tidak ditemukan.' });
@@ -40,41 +65,21 @@ export const requireAuth = async (
   try {
     const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
-    if (token.startsWith('session_')) {
-      const uid = await sessionUser(token);
-      const dbUser = uid && await getUserByUid(uid);
-      if (!dbUser || !dbUser.isActive || (IS_PRODUCTION && dbUser.isDemo)) {
-        return res.status(401).json({ error: 'Akun pengguna tidak ditemukan atau nonaktif.' });
-      }
-      req.authUser = {
-        id: dbUser.id,
-        uid: dbUser.uid,
-        name: dbUser.name,
-        email: dbUser.email,
-        roleCode: dbUser.roleCode as AuthenticatedUser['roleCode'],
-        departmentId: dbUser.departmentId,
-        isActive: dbUser.isActive,
-        isDemo: dbUser.isDemo,
-      };
-      return next();
+    if (!token.startsWith('session_')) return res.status(401).json({ error: 'Silakan masuk kembali.' });
+    const session = await activeSession(token);
+    if (!session || (session.provider === 'google' && !currentTenant().features.google))
+      return res.status(401).json({ error: 'Sesi berakhir. Silakan masuk kembali.' });
+    const dbUser = await getUserByUid(session.uid);
+    if (
+      !dbUser ||
+      !knownRole(dbUser.roleCode) ||
+      !dbUser.isActive ||
+      (IS_PRODUCTION && dbUser.isDemo) ||
+      (mandatory(dbUser) && !session.verified)
+    ) {
+      return res.status(401).json({ error: 'Sesi tidak tersedia. Silakan masuk kembali.' });
     }
-
-    // 2. Standard Firebase ID Token verification
-    if (!currentTenant().features.google) return res.status(403).json({ error: 'Google SSO tidak aktif untuk perusahaan ini.' });
-    const decodedToken = await adminAuth.verifyIdToken(token);
-
-    if (decodedToken.firebase.sign_in_provider !== 'google.com' || !decodedToken.email || !decodedToken.email_verified) {
-      return res.status(403).json({ error: 'Akun Firebase harus memiliki alamat email yang terdaftar.' });
-    }
-    const dbUser = await googleMember(decodedToken.uid, decodedToken.email);
-
-    if (dbUser?.revokedBefore && decodedToken.auth_time * 1000 <= dbUser.revokedBefore.getTime()) {
-      return res.status(401).json({ error: 'Silakan masuk kembali dengan Google.' });
-    }
-    if (!dbUser?.isActive) {
-      return res.status(403).json({ error: 'Akun belum terdaftar atau nonaktif di perusahaan ini. Hubungi Super Admin.' });
-    }
-
+    req.provider = session.provider;
     req.authUser = {
       id: dbUser.id,
       uid: dbUser.uid,
@@ -85,14 +90,17 @@ export const requireAuth = async (
       isActive: dbUser.isActive,
       isDemo: dbUser.isDemo,
     };
+    await applyRole(req.authUser, dbUser.customRoleId);
     return next();
   } catch (error) {
-    console.error('Error verifying token:', error);
+    console.error('Error verifying token:', error instanceof Error ? error.name : 'unknown');
     return res.status(401).json({ error: 'Sesi tidak valid atau telah berakhir. Silakan login kembali.' });
   }
 };
 
-export const requireRoles = (allowedRoles: Array<'SUPER_ADMIN' | 'ADMIN_GA_HRD' | 'STAFF' | 'AUDITOR'>) => {
+export const requireRoles = (
+  allowedRoles: ReadonlyArray<'SUPER_ADMIN' | 'ADMIN_GA_HRD' | 'STAFF' | 'AUDITOR'>,
+) => {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.authUser) {
       return res.status(401).json({ error: 'Tidak terautentikasi.' });

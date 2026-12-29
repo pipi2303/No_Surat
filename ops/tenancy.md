@@ -2,18 +2,11 @@
 
 ## Sebelum menjalankan versi ini
 
-Gunakan PostgreSQL 15 atau lebih baru karena view keanggotaan memakai `security_invoker`. Pengujian dilakukan pada PostgreSQL 16. Gunakan database khusus aplikasi. Akun migrasi harus memiliki tabel, dapat membuat skema aplikasi di public, dan dapat menjalankan `SET ROLE nosurat_runtime`. Jika akun tidak memiliki CREATEROLE, DBA perlu menyiapkan role berikut satu kali dan memberikan membership kepada akun aplikasi. Sesuaikan nama akun.
-
-```sql
-CREATE ROLE nosurat_runtime NOLOGIN NOINHERIT NOBYPASSRLS;
-GRANT nosurat_runtime TO app_user;
-```
-
-Bila role belum ada dan akun memiliki izin, migrasi membuatnya. Hindari akun superuser untuk layanan web. Koneksi pemilik tabel tetap memiliki akses lintas tenant untuk migrasi, pemilihan perusahaan dan pekerjaan operator. Semua kueri bisnis harus menggunakan `db` dari `src/db/index.ts`, termasuk transaksi. Jangan menggunakan pool atau maintenance langsung dalam fitur bisnis. Role runtime dan identitas tenant berlaku lokal per transaksi. RLS melindungi terhadap kueri bisnis yang lupa memfilter tenant. Pemilik database dan operator infrastruktur tetap merupakan pihak tepercaya.
+Ikuti [panduan produksi Fase 12](production.md) dengan PostgreSQL 16 khusus aplikasi. Migrasi dijalankan oleh pemilik tabel. Layanan web memakai nosurat_web dengan izin terbatas pada metadata platform dan ringkasan perusahaan. Semua kueri bisnis harus menggunakan `db` dari `src/db/index.ts`, termasuk transaksi. Jangan menggunakan pool atau maintenance langsung dalam fitur bisnis. Role runtime dan identitas tenant berlaku lokal per transaksi. RLS melindungi terhadap kueri bisnis yang lupa memfilter tenant. Pemilik database dan operator infrastruktur tetap merupakan pihak tepercaya.
 
 1. Hentikan semua penulisan dan instance lama. Buat serta uji [cadangan penuh](README.md) termasuk berkas. Cadangan ini mencakup seluruh perusahaan. Untuk GCS simpan salinan objek secara terpisah.
 2. Uji startup pada salinan database. Pastikan referensi departemen, jenis surat, klasifikasi dan lampiran lama valid. Kegagalan validasi membatalkan transaksi migrasi. Periksa data yang tidak konsisten sebelum mengulang.
-3. Jalankan satu instance dengan konfigurasi produksi yang sudah ada. Startup menjalankan `ensureSchema` lalu `migrateTenancy` secara otomatis. Jangan gunakan `drizzle-kit push` untuk menggantikan migrasi karena kebijakan RLS, grants, view dan constraint tambahan dikelola oleh SQL startup.
+3. Jalankan layanan migrate sebelum web. Untuk proses produksi di luar Compose, jalankan `NODE_ENV=production npm run db:migrate` sebagai pemilik lalu mulai server menggunakan akun nosurat_web dan sandinya. Jangan gunakan drizzle-kit push untuk menggantikan migrasi.
 4. Verifikasi data lama di `main`, jumlah surat, nomor terakhir, lampiran, audit, dan pengguna. Uji akun staf dan admin. Setelah verifikasi, jalankan instance lain dengan versi yang sama.
 5. Bila perlu rollback, hentikan versi baru, simpan kondisi terakhir dan pulihkan cadangan pra-migrasi ke database terpisah beserta lampirannya. Rekonsiliasi tulisan baru sebelum beralih. **Jangan jalankan versi lama pada database multi-tenant**, karena kode lama dapat membaca data lintas perusahaan memakai koneksi pemilik tabel.
 
@@ -114,3 +107,52 @@ Status **Aktif** pada dashboard berarti akses perusahaan dibuka dan setidaknya s
 Filter **Belum ada admin aktif** dan **Undangan kedaluwarsa** membantu operator menindaklanjuti onboarding. Setelah undangan kedaluwarsa, pilih **Kelola admin** lalu **Terbitkan ulang**. Membuat undangan duplikat tidak menggantikan tautan yang sudah ada. Muat ulang panel jika operator lain telah mengubah undangan. Penerbitan ulang dan pencabutan menggunakan ID undangan terbaru. ID ini berbeda dari token aktivasi dan tidak bisa dipakai untuk masuk.
 
 **Riwayat platform** tersedia untuk perusahaan aktif maupun ditangguhkan. Terdapat 20 peristiwa per halaman, dengan waktu WIB, pelaku, dan uraian tindakan. Riwayat ini hanya mencakup onboarding, aktivasi, tindakan operator, dan perubahan paket oleh operator. Isian alasan perubahan status terlihat di riwayat. Hindari mencantumkan kata sandi, tautan aktivasi atau isi surat di dalam alasan.
+
+## Fase 9 — Hak akses per tenant
+
+Migrasi 7 memperbarui katalog izin saat startup, termasuk pemisahan hak baca laporan dan ekspor. Izin berlaku dalam batas fitur langganan. Akses operator platform tetap mengikuti PLATFORM_OWNER_UID di tenant main.
+
+| Tindakan | Super Admin | Admin GA/HRD | Staff | Auditor |
+|---|---|---|---|---|
+| Arsip, laporan dan unduh lampiran | Seluruh tenant sendiri | Seluruh tenant sendiri | Departemen sendiri, publik dan internal | Lintas departemen, publik dan internal |
+| Buat, edit, terbitkan dan unggah | Ya | Ya | Sesuai lingkup | Tidak |
+| Batalkan surat, hapus lampiran | Ya | Ya | Tidak | Tidak |
+| Ekspor CSV, Excel, JSON dan cetak aplikasi | Ya | Ya | Tidak | Tidak |
+| Audit tenant | Lengkap | Lengkap | Tidak | Ringkasan aktivitas |
+| Daftar pengguna | Kelola | Baca | Tidak | Tidak |
+| Ubah identitas perusahaan dan uji sistem | Ya | Tidak | Tidak | Tidak |
+
+Tinjau akun Staff aktif tanpa departemen sebelum rilis. Tetapkan departemen agar akses surat berfungsi. Perubahan peran atau departemen mencabut sesi dan tautan reset akun tersebut. Pengguna harus login kembali. Pembatasan ekspor berlaku pada fungsi aplikasi. Pengguna masih dapat menyalin atau mencetak data yang sudah tampil melalui browser.
+
+Untuk uji regresi, gunakan server localhost sementara dengan tenant main Enterprise dan data master awal. Atur QA_PORT, QA_EMAIL dan QA_MAIN_PASSWORD milik Super Admin uji. Jalankan `node --import tsx tests/roles.integration.ts`. Uji membuat akun, surat dan lampiran. Jangan menjalankannya pada database produksi.
+
+## Fase 10 — Peran khusus
+
+Buka **Manajemen Pengguna → Kelola peran khusus** sebagai Super Admin tenant. Pilih nama unik dan peran dasar, kemudian centang izin tambahan. Simpan dan kembali ke formulir pengguna. Pilih peran khusus saat membuat atau mengedit akun. Satu akun menggunakan satu peran.
+
+- Staff membaca surat publik dan internal pada departemen yang ditetapkan.
+- Auditor membaca surat publik dan internal lintas departemen. Jika diberikan, izin audit hanya menampilkan ringkasan.
+- Admin GA/HRD membaca semua klasifikasi, termasuk surat rahasia lintas departemen. Gunakan dasar ini hanya untuk petugas yang berwenang.
+- Dashboard, arsip dalam lingkup peran dan data master tetap dapat dilihat. Mengosongkan semua izin tambahan tidak menonaktifkan akun. Untuk menghentikan seluruh akses, nonaktifkan pengguna.
+- Untuk petugas pembuat draft, pilih Staff dan centang Buat draft. Tambahkan Ubah surat jika petugas juga boleh menyunting surat yang sudah ada. Registrasi langsung memerlukan izin membuat draft dan menerbitkan nomor. Penerbitan draft yang ada hanya memerlukan izin menerbitkan nomor.
+- Peran dasar tidak dapat diubah setelah dibuat. Buat peran baru jika lingkup data perlu berubah. Pindahkan pengguna termasuk akun nonaktif sebelum menghapus peran lama.
+- Perubahan peran mencabut sesi dan tautan reset anggotanya. Audit mencatat perubahan. Jika ada perubahan bersamaan, muat ulang untuk membaca revisi terbaru.
+
+Migrasi 8 menambahkan tabel custom_roles dengan RLS dan referensi gabungan perusahaan, ID peran, serta peran dasar. Akun lama tetap menggunakan peran bawaan. Sebelum rilis, buat dan uji cadangan. Jalankan uji integrasi hanya di lingkungan sementara dengan tenant main dan beta, data master awal, serta variabel QA_PORT, QA_EMAIL, QA_MAIN_PASSWORD, QA_BETA_PASSWORD. Gunakan `node --import tsx tests/customRoles.integration.ts`.
+
+## Fase 11 — Keamanan akun dan sesi
+
+### Persiapan sebelum rilis
+
+1. Buat kunci acak 32 byte sekali di pengelola rahasia. Format `MFA_ENCRYPTION_KEY` adalah 64 karakter heksadesimal. Contoh generator di terminal privat adalah `openssl rand -hex 32`. Jangan menyalin kunci ke repositori, log, tiket atau chat.
+2. Gunakan kunci yang sama pada semua replika. Simpan salinan terenkripsi terpisah dari backup PostgreSQL. Jangan menimpa atau mengganti kunci saat memperbarui aplikasi. Belum ada migrasi rotasi kunci. Kunci lama diperlukan untuk membaca rahasia TOTP pada backup dan akun yang sudah aktif.
+3. Untuk produksi, tetapkan `MFA_REQUIRE_ADMINS=true`. Server menolak startup jika kunci kosong atau salah format. Mode kompatibilitas `auto` mewajibkan MFA untuk Super Admin termasuk operator platform hanya bila kunci tersedia. Mode `false` mengizinkan pendaftaran sukarela. Akun yang sudah mendaftar tetap memerlukan faktor kedua di semua mode.
+4. Pastikan waktu server sinkron, aplikasi dilayani lewat HTTPS dan setiap administrator memiliki aplikasi Authenticator. Daftarkan admin di lingkungan tepercaya sebelum membuka akses umum. Hindari membagikan akun. Siapkan admin cadangan.
+5. Pastikan migrasi versi 9 sudah diterapkan. Uji login, logout, pemulihan, dan pencabutan sesi pada lingkungan uji. Sesi Google lama perlu login ulang. Klien Google menggunakan ID token baru untuk pertukaran sesi di `POST /api/auth/login` melalui properti `googleToken`. API bisnis hanya menerima sesi No Surat. Akses operator tetap mensyaratkan login kata sandi.
+
+### Penggunaan dan pemulihan
+
+- Setelah kredensial benar, HTTP 202 dengan challenge setup atau required berarti login belum selesai. Tidak ada sesi sebelum faktor kedua berhasil. Pengaturan QR berlaku 10 menit. Kode TOTP enam digit berganti tiap 30 detik, dengan toleransi satu interval untuk perbedaan waktu. Lima kode salah pada MFA aktif memblokir verifikasi selama lima menit.
+- Daftarkan akun opsional melalui Keamanan Akun. Simpan delapan kode pemulihan di tempat aman terpisah. Bila ponsel hilang, gunakan satu kode untuk masuk dan kode lain bersama kata sandi saat mengganti Authenticator. Siapkan kode cadangan baru sebelum habis. Kode lama tidak berlaku setelah diganti. Reset kata sandi via email tidak menghapus MFA. Jika seluruh faktor dan kode hilang, tidak tersedia jalur pemulihan mandiri.
+- Perubahan keamanan mengakhiri sesi dan tautan reset terkait. Setiap sesi memiliki batas absolut delapan jam dan batas tidak aktif 30 menit sejak permintaan terautentikasi terakhir. Pencabutan berlaku pada permintaan berikutnya. Label perangkat berasal dari User-Agent dan hanya merupakan petunjuk.
+- Gunakan server localhost dan database uji yang masih baru, bukan produksi. Jalankan `node --import tsx tests/security.integration.ts` dengan MFA wajib, akun main sebagai operator dan akun beta yang belum terdaftar MFA. Gunakan QA_PORT, QA_EMAIL, QA_MAIN_PASSWORD dan QA_BETA_PASSWORD. Uji ini mengubah akun dan membuat data. Gunakan database terpisah tanpa kewajiban MFA untuk suite lama yang menguji login satu langkah.
