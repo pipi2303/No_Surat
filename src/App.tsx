@@ -1,3 +1,4 @@
+import { auth } from './lib/firebase.ts';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -26,7 +27,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { InstallApp } from './components/InstallApp.tsx';
+import { InstallApp, UpdateNotice } from './components/InstallApp.tsx';
 import { FormGuard, usePageGuard } from './lib/formGuard.ts';
 import { apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
 import {
@@ -43,7 +44,7 @@ import {
 } from './types.ts';
 import { LoginView } from './components/LoginView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
-import { LettersListView } from './components/LettersListView.tsx';
+import { LettersListView, type ArchiveFilters } from './components/LettersListView.tsx';
 import { LetterFormView } from './components/LetterFormView.tsx';
 import { LetterDetailModal } from './components/LetterDetailModal.tsx';
 import { MasterDataView } from './components/MasterDataView.tsx';
@@ -110,6 +111,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  const [archiveFilters, setArchiveFilters] = useState<ArchiveFilters>();
   const loadMasterAndProfile = async () => {
     const token = getAuthToken();
     try {
@@ -167,11 +169,13 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ uid }),
       });
-      const previousToken = getAuthToken();
       setAuthToken(res.token, null);
       if (!await loadMasterAndProfile()) {
-        setAuthToken(previousToken, null);
-        showToast('Profil gagal dimuat. Akun sebelumnya tetap aktif.', 'error');
+        setAuthToken(null, null);
+        setCurrentUser(null);
+        setIsAuthenticated(false);
+        setSelectedLetterId(null);
+        setActivePage('DASHBOARD');
         return;
       }
       guard.saved();
@@ -197,6 +201,7 @@ export default function App() {
       // ignore
     }
     setAuthToken(null, null);
+    await auth.signOut().catch(() => {});
     setSelectedLetterId(null);
     setActivePage('DASHBOARD');
     setCurrentUser(null);
@@ -243,9 +248,10 @@ export default function App() {
   const canViewAudit = role === 'SUPER_ADMIN' || role === 'ADMIN_GA_HRD' || role === 'AUDITOR';
   const canManageUsers = role === 'SUPER_ADMIN' || role === 'ADMIN_GA_HRD';
 
-  const navigateTo = (page: NavPage, query = '', saved = false) => {
+  const navigateTo = (page: NavPage, query = '', saved = false, filters?: ArchiveFilters) => {
     if (!saved && !guard.canLeave()) return false;
     guard.saved();
+    setArchiveFilters(filters);
     setGlobalSearchQuery(query);
     setArchiveNavigation(c => c + 1);
     setActivePage(page);
@@ -599,22 +605,23 @@ export default function App() {
 
         {/* Main Workspace Viewport */}
         <FormGuard.Provider value={guard}>
+        <UpdateNotice approve={() => {
+          if (!guard.canLeave()) return false;
+          guard.saved();
+          return true;
+        }} />
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {activePage === 'DASHBOARD' && (
             <DashboardView
               canCreate={canCreateLetter}
-              key={dataRevision}
+              dataRevision={dataRevision}
               departments={departments}
               onSelectLetter={(id) => setSelectedLetterId(id)}
               onNavigateCreate={(cat) => {
                 setDefaultCreateCategory(cat || 'OUTGOING');
                 navigateTo('CREATE_LETTER');
               }}
-              onNavigateCategory={(cat) => {
-                if (cat === 'OUTGOING') navigateTo('LETTERS_OUTGOING');
-                if (cat === 'INCOMING') navigateTo('LETTERS_INCOMING');
-                if (cat === 'INTERNAL') navigateTo('LETTERS_INTERNAL');
-              }}
+              onNavigateCategory={(cat, filters) => navigateTo(`LETTERS_${cat}`, '', false, filters)}
             />
           )}
 
@@ -623,6 +630,7 @@ export default function App() {
             activePage === 'LETTERS_INCOMING' ||
             activePage === 'LETTERS_INTERNAL') && (
             <LettersListView
+              initial={archiveFilters}
               fixedCategory={
                 activePage === 'LETTERS_OUTGOING'
                   ? 'OUTGOING'

@@ -18,17 +18,25 @@ export interface AuthRequest extends Request {
   authUser?: AuthenticatedUser;
 }
 
+export function requestToken(req: Request) {
+  if (req.headers.authorization) return req.headers.authorization.match(/^Bearer (.+)$/)?.[1]?.trim();
+  const handle = req.get('X-Surat-Session');
+  if (!handle || !/^cookie_[a-f0-9]{16}$/.test(handle)) return;
+  const token = req.headers.cookie?.match(/(?:^|; *)surat_session=(session_[a-f0-9]{64})(?:;|$)/)?.[1];
+  if (token?.slice(8, 24) === handle.slice(7)) return token;
+}
+
 export const requireAuth = async (
   req: AuthRequest,
   res: Response,
   next: NextFunction
 ) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const token = requestToken(req);
+  if (!token) {
     return res.status(401).json({ error: 'Tidak terautentikasi: Token akses tidak ditemukan.' });
   }
 
-  const token = authHeader.split('Bearer ')[1].trim();
+
   const demoRoleHeader = req.headers['x-demo-uid'] as string | undefined;
 
   try {

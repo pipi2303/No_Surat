@@ -1,3 +1,4 @@
+import { applicableRules, officeDate, officeYear } from '../lib/letterDates.ts';
 import crypto from 'crypto';
 import { and, asc, count, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
@@ -6,6 +7,7 @@ import {
   companySettings,
   departments,
   letterAttachments,
+  letterRequests,
   letterClassifications,
   letters,
   letterTypes,
@@ -45,26 +47,11 @@ export function getRomanMonth(monthNumber1To12: number): string {
 }
 
 export function parseLetterDateParts(letterDateStr: string): { year: number; month: number } {
-  // Always use Tanggal Surat (letter_date) as confirmed by user
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(letterDateStr);
-  if (match) {
-    return {
-      year: parseInt(match[1], 10),
-      month: parseInt(match[2], 10),
-    };
+  const parsed = new Date(letterDateStr);
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== letterDateStr) {
+    throw new Error('Tanggal surat tidak valid.');
   }
-  const d = new Date(letterDateStr);
-  if (!isNaN(d.getTime())) {
-    return {
-      year: d.getFullYear(),
-      month: d.getMonth() + 1,
-    };
-  }
-  const now = new Date();
-  return {
-    year: now.getFullYear(),
-    month: now.getMonth() + 1,
-  };
+  return { year: parsed.getUTCFullYear(), month: parsed.getUTCMonth() + 1 };
 }
 
 export function buildScopeKey(
@@ -412,6 +399,7 @@ export async function ensureSeeded() {
 
     const classMap = Object.fromEntries(insertedClass.map((c) => [c.code, c.id]));
 
+    const seedYear = officeYear();
     // 7. Seed Numbering Rules
     const insertedRules = await db
       .insert(numberingRules)
@@ -426,7 +414,7 @@ export async function ensureSeeded() {
           separator: '/',
           dateSource: 'LETTER_DATE',
           isActive: true,
-          effectiveDate: '2026-01-01',
+          effectiveDate: `${seedYear}-01-01`,
         },
         {
           name: 'Standar Surat Internal & Memorandum',
@@ -438,7 +426,7 @@ export async function ensureSeeded() {
           separator: '/',
           dateSource: 'LETTER_DATE',
           isActive: true,
-          effectiveDate: '2026-01-01',
+          effectiveDate: `${seedYear}-01-01`,
         },
         {
           name: 'Standar Registrasi Internal Surat Masuk',
@@ -450,7 +438,7 @@ export async function ensureSeeded() {
           separator: '/',
           dateSource: 'LETTER_DATE',
           isActive: true,
-          effectiveDate: '2026-01-01',
+          effectiveDate: `${seedYear}-01-01`,
         },
       ])
       .returning();
@@ -528,9 +516,9 @@ export async function ensureSeeded() {
         letterTypeId: typeMap['SK'],
         departmentId: deptMap['HRD'],
         classificationId: classMap['RAHASIA'],
-        letterDate: '2026-10-02',
-        registrationDate: '2026-10-02',
-        subject: 'Pengangkatan Karyawan Tetap Divisi Engineering Semester II 2026',
+        letterDate: `${seedYear}-10-02`,
+        registrationDate: `${seedYear}-10-02`,
+        subject: `Pengangkatan Karyawan Tetap Divisi Engineering Semester II ${seedYear}`,
         sender: 'Direktur SDM & Umum',
         recipient: 'Sdr. Dimas Aditya Pratama',
         destination: 'Internal - Divisi Information Technology',
@@ -545,9 +533,9 @@ export async function ensureSeeded() {
         letterTypeId: typeMap['UND'],
         departmentId: deptMap['GA'],
         classificationId: classMap['BIASA'],
-        letterDate: '2026-10-05',
-        registrationDate: '2026-10-05',
-        subject: 'Undangan Rapat Koordinasi Vendor Pengadaan Fasilitas Gedung 2027',
+        letterDate: `${seedYear}-10-05`,
+        registrationDate: `${seedYear}-10-05`,
+        subject: `Undangan Rapat Koordinasi Vendor Pengadaan Fasilitas Gedung ${seedYear + 1}`,
         sender: 'Kepala Divisi General Affairs',
         recipient: 'Direktur PT Graha Sarana Perkasa',
         destination: 'Jakarta Pusat',
@@ -562,8 +550,8 @@ export async function ensureSeeded() {
         letterTypeId: typeMap['MEMO'],
         departmentId: deptMap['FIN'],
         classificationId: classMap['INTERNAL'],
-        letterDate: '2026-10-08',
-        registrationDate: '2026-10-08',
+        letterDate: `${seedYear}-10-08`,
+        registrationDate: `${seedYear}-10-08`,
         subject: 'Batas Akhir Pengajuan Klaim Operasional dan Tutup Buku Kuartal IV',
         sender: 'Kepala Departemen Finance & Accounting',
         recipient: 'Seluruh Kepala Departemen',
@@ -576,17 +564,17 @@ export async function ensureSeeded() {
       {
         category: 'INCOMING',
         status: 'REGISTERED',
-        externalOriginalNumber: '412/DIR-MSP/IX/2026',
+        externalOriginalNumber: `412/DIR-MSP/IX/${seedYear}`,
         letterTypeId: typeMap['SPH'],
         departmentId: deptMap['IT'],
         classificationId: classMap['BIASA'],
-        letterDate: '2026-09-24',
-        registrationDate: '2026-09-25',
+        letterDate: `${seedYear}-09-24`,
+        registrationDate: `${seedYear}-09-25`,
         subject: 'Penawaran Pembaruan Lisensi Cloud Infrastructure & Security Enterprise',
         sender: 'PT Mitra Solusi Prima',
         recipient: 'Kepala Departemen IT PT Nusantara Teknologi Mandiri',
         destination: 'Departemen IT',
-        summary: 'Surat penawaran perpanjangan lisensi server dan layanan pemantauan keamanan tahun anggaran 2026/2027.',
+        summary: `Surat penawaran perpanjangan lisensi server dan layanan pemantauan keamanan tahun anggaran ${seedYear}/${seedYear + 1}.`,
         adminNotes: 'Diterima oleh resepsionis GA dan diteruskan ke Departemen IT.',
         createdByUid: 'demo-admin-hrd',
         createdByName: 'Ratna Dewi (Admin HRD & GA)',
@@ -594,12 +582,12 @@ export async function ensureSeeded() {
       {
         category: 'INCOMING',
         status: 'REGISTERED',
-        externalOriginalNumber: 'B-889/KPP.0402/2026',
+        externalOriginalNumber: `B-889/KPP.0402/${seedYear}`,
         letterTypeId: typeMap['SM'],
         departmentId: deptMap['FIN'],
         classificationId: classMap['RAHASIA'],
-        letterDate: '2026-10-12',
-        registrationDate: '2026-10-13',
+        letterDate: `${seedYear}-10-12`,
+        registrationDate: `${seedYear}-10-13`,
         subject: 'Pemberitahuan Sosialisasi Regulasi Perpajakan Korporasi Elektronik',
         sender: 'Kantor Pelayanan Pajak Madya Jakarta Selatan',
         recipient: 'Direktur Keuangan PT Nusantara Teknologi Mandiri',
@@ -615,8 +603,8 @@ export async function ensureSeeded() {
         letterTypeId: typeMap['SP'],
         departmentId: deptMap['HRD'],
         classificationId: classMap['SANGAT_RAHASIA'],
-        letterDate: '2026-10-15',
-        registrationDate: '2026-10-15',
+        letterDate: `${seedYear}-10-15`,
+        registrationDate: `${seedYear}-10-15`,
         subject: 'Surat Peringatan Pertama (SP-1) Ketidakdisiplinan Jam Kerja',
         sender: 'Manager HRD',
         recipient: 'Sdr. Riko Kurniawan',
@@ -632,8 +620,8 @@ export async function ensureSeeded() {
         letterTypeId: typeMap['BA'],
         departmentId: deptMap['OPS'],
         classificationId: classMap['BIASA'],
-        letterDate: '2026-08-19',
-        registrationDate: '2026-08-19',
+        letterDate: `${seedYear}-08-19`,
+        registrationDate: `${seedYear}-08-19`,
         subject: 'Berita Acara Serah Terima Implementasi Jaringan Cabang Surabaya',
         sender: 'Kepala Departemen Operations',
         recipient: 'PT Telkom Akses Regional V',
@@ -649,8 +637,8 @@ export async function ensureSeeded() {
         letterTypeId: typeMap['ST'],
         departmentId: deptMap['LEGAL'],
         classificationId: classMap['INTERNAL'],
-        letterDate: '2026-10-18',
-        registrationDate: '2026-10-18',
+        letterDate: `${seedYear}-10-18`,
+        registrationDate: `${seedYear}-10-18`,
         subject: 'Surat Tugas Verifikasi Dokumen Perizinan Cabang Bandung',
         sender: 'Corporate Legal Head',
         recipient: 'Tim Legal Officer',
@@ -667,8 +655,8 @@ export async function ensureSeeded() {
         letterTypeId: typeMap['SKET'],
         departmentId: deptMap['HRD'],
         classificationId: classMap['BIASA'],
-        letterDate: '2026-10-21',
-        registrationDate: '2026-10-21',
+        letterDate: `${seedYear}-10-21`,
+        registrationDate: `${seedYear}-10-21`,
         subject: 'Surat Keterangan Kerja Aktif a.n. Nadia Putri Maharani',
         sender: 'Manager HRD',
         recipient: 'Bank Mandiri KCP Sudirman',
@@ -732,24 +720,20 @@ export async function recordAuditLog(params: {
   afterValue?: unknown;
   reason?: string;
   metadata?: unknown;
-}) {
-  try {
-    await db.insert(auditLogs).values({
-      userUid: params.userUid,
-      userName: params.userName,
-      userRole: params.userRole,
-      action: params.action,
-      entityType: params.entityType,
-      entityId: params.entityId,
-      description: params.description,
-      beforeValueJson: params.beforeValue ? JSON.stringify(params.beforeValue) : null,
-      afterValueJson: params.afterValue ? JSON.stringify(params.afterValue) : null,
-      reason: params.reason || null,
-      metadataJson: params.metadata ? JSON.stringify(params.metadata) : null,
-    });
-  } catch (error) {
-    console.error('Failed to record audit log:', error);
-  }
+}, writer: Pick<typeof db, 'insert'> = db) {
+  await writer.insert(auditLogs).values({
+    userUid: params.userUid,
+    userName: params.userName,
+    userRole: params.userRole,
+    action: params.action,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    description: params.description,
+    beforeValueJson: params.beforeValue ? JSON.stringify(params.beforeValue) : null,
+    afterValueJson: params.afterValue ? JSON.stringify(params.afterValue) : null,
+    reason: params.reason || null,
+    metadataJson: params.metadata ? JSON.stringify(params.metadata) : null,
+  });
 }
 
 export async function getOrCreateUser(uid: string, email: string, displayName?: string) {
@@ -804,12 +788,12 @@ export async function getUserByUid(uid: string) {
   }
 }
 
-export async function authenticateWithCredentials(email: string, passwordPlain: string) {
+export async function authenticateWithCredentials(email: string, passwordPlain: string, tx: Pick<typeof db, 'select' | 'update'>) {
   try {
-    await ensureSeeded();
-    const rows = await db.select().from(users).where(eq(users.email, email.trim().toLowerCase()));
+    const rows = await tx.select().from(users).where(eq(users.email, email.trim().toLowerCase())).for('update');
     const user = rows[0];
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || (process.env.NODE_ENV === 'production' &&
+        (user.isDemo || (user.uid.startsWith('admin-init-') && passwordPlain === 'Admin123!')))) {
       return null;
     }
     if (!verifyPassword(passwordPlain, user.passwordHash)) {
@@ -820,7 +804,7 @@ export async function authenticateWithCredentials(email: string, passwordPlain: 
     if (user.passwordHash && !user.passwordHash.includes(':')) {
       updateFields.passwordHash = hashPassword(passwordPlain);
     }
-    await db.update(users).set(updateFields).where(eq(users.id, user.id));
+    await tx.update(users).set(updateFields).where(eq(users.id, user.id));
     return user;
   } catch (error) {
     console.error('Database query failed in authenticateWithCredentials:', error);
@@ -849,13 +833,13 @@ export function validateRule(input: RuleInput, others: Pick<Rule, 'isActive' | '
 }
 
 type Reader = Pick<typeof db, 'select'>;
-async function selectRule(reader: Reader, category: string, id?: number | null) {
+async function selectRule(reader: Reader, category: string, date: string, id?: number | null, preferred?: number | null) {
   const rules = await reader.select().from(numberingRules)
     .where(and(eq(numberingRules.isActive, true), inArray(numberingRules.category, [category, 'ALL'])))
     .orderBy(numberingRules.id);
-  const rule = id != null ? rules.find(r => r.id === id)
-    : rules.find(r => r.category === category) ?? rules[0];
-  if (!rule) throw new Error('Aturan penomoran tidak aktif atau tidak sesuai kategori surat.');
+  const matches = applicableRules(rules, category, date);
+  const rule = id != null ? matches.find(r => r.id === id) : matches.find(r => r.id === preferred) ?? matches[0];
+  if (!rule) throw new Error('Aturan penomoran tidak berlaku pada tanggal atau kategori surat ini.');
   validateRule(rule);
   return rule;
 }
@@ -907,7 +891,7 @@ export async function previewLetterNumber(params: {
       throw new Error('Departemen atau Jenis Surat tidak ditemukan.');
     }
 
-    const rule = await selectRule(db, params.category, params.numberingRuleId);
+    const rule = await selectRule(db, params.category, params.letterDate, params.numberingRuleId);
     const { year, month } = parseLetterDateParts(params.letterDate);
     const scopeKey = buildScopeKey(rule.scopeType, dept.code, lType.code);
     const { periodYear, periodMonth } = buildPeriodKeys(rule.resetPeriod, year, month);
@@ -954,7 +938,17 @@ export async function previewLetterNumber(params: {
   }
 }
 
+export const staffLevels = ['PUBLIC', 'INTERNAL'];
+
+export function staffClassificationFilter() {
+  return inArray(letters.classificationId, db.select({ id: letterClassifications.id })
+    .from(letterClassifications).where(inArray(letterClassifications.confidentialityLevel, staffLevels)));
+}
+
+export class DuplicateRequestError extends Error {}
+
 export async function createOrRegisterLetter(params: {
+  requestKey?: string;
   category: 'OUTGOING' | 'INCOMING' | 'INTERNAL';
   mode: 'DRAFT' | 'REGISTER';
   externalOriginalNumber?: string;
@@ -976,6 +970,22 @@ export async function createOrRegisterLetter(params: {
 }) {
   try {
     return await db.transaction(async (tx) => {
+      const { requestKey, userUid, userName, userRole, ...payload } = params;
+      const requestId = requestKey && JSON.stringify([userUid, requestKey]);
+      const fingerprint = crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+      if (requestId) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${requestId}, 0))`);
+        const [prior] = await tx.select().from(letterRequests).where(eq(letterRequests.requestId, requestId));
+        if (prior) {
+          if (prior.fingerprint !== fingerprint) {
+            throw new DuplicateRequestError('Permintaan ini sudah tersimpan dengan isian berbeda. Periksa arsip surat.');
+          }
+          const [saved] = await tx.select().from(letters).where(and(eq(letters.id, prior.letterId),
+            userRole === 'STAFF' ? and(eq(letters.departmentId, params.departmentId), staffClassificationFilter()) : undefined));
+          if (!saved) throw new DuplicateRequestError('Surat tidak dapat diakses lagi.');
+          return saved;
+        }
+      }
       const [dept] = await tx
         .select()
         .from(departments)
@@ -995,7 +1005,7 @@ export async function createOrRegisterLetter(params: {
       }
 
       const { year, month } = parseLetterDateParts(params.letterDate);
-      const randomSuffix = String(Math.floor(100000 + Math.random() * 900000));
+      const randomSuffix = String(crypto.randomInt(100000, 1000000));
       const letterCode = `REG-${year}${String(month).padStart(2, '0')}-${randomSuffix}`;
 
       let officialNumber: string | null = null;
@@ -1005,7 +1015,7 @@ export async function createOrRegisterLetter(params: {
 
       if (params.mode === 'REGISTER') {
         validatePublication(params);
-        const rule = await selectRule(tx, params.category, params.numberingRuleId);
+        const rule = await selectRule(tx, params.category, params.letterDate, params.numberingRuleId);
         selectedRuleId = rule.id;
         const scopeKey = buildScopeKey(rule.scopeType, dept.code, lType.code);
         const { periodYear, periodMonth } = buildPeriodKeys(rule.resetPeriod, year, month);
@@ -1088,6 +1098,9 @@ export async function createOrRegisterLetter(params: {
         .returning();
 
       const createdLetter = inserted[0];
+      if (requestId) {
+        await tx.insert(letterRequests).values({ requestId, fingerprint, letterId: createdLetter.id });
+      }
 
       await tx.insert(auditLogs).values({
         userUid: params.userUid,
@@ -1106,6 +1119,7 @@ export async function createOrRegisterLetter(params: {
       return createdLetter;
     });
   } catch (error) {
+    if (error instanceof DuplicateRequestError) throw error;
     console.error('Transaction failed in createOrRegisterLetter:', error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menyimpan atau menerbitkan surat.',
@@ -1150,8 +1164,11 @@ export async function publishDraftLetter(params: {
         .where(eq(letterClassifications.id, existing.classificationId));
       const [comp] = await tx.select().from(companySettings);
 
+      if (params.userRole === 'STAFF' && !staffLevels.includes(lClass.confidentialityLevel)) {
+        throw new Error('Klasifikasi surat tidak dapat diakses.');
+      }
       validatePublication(existing);
-      const rule = await selectRule(tx, existing.category, params.numberingRuleId ?? existing.numberingRuleId);
+      const rule = await selectRule(tx, existing.category, existing.letterDate, params.numberingRuleId, existing.numberingRuleId);
       const { year, month } = parseLetterDateParts(existing.letterDate);
       const scopeKey = buildScopeKey(rule.scopeType, dept.code, lType.code);
       const { periodYear, periodMonth } = buildPeriodKeys(rule.resetPeriod, year, month);
@@ -1240,6 +1257,7 @@ export async function publishDraftLetter(params: {
 }
 
 export async function updateLetterDetails(params: {
+  restrictedDepartment?: number;
   letterId: number;
   subject: string;
   sender: string;
@@ -1257,63 +1275,67 @@ export async function updateLetterDetails(params: {
   userRole: string;
 }) {
   try {
-    const existingRows = await db.select().from(letters).where(eq(letters.id, params.letterId));
-    const existing = existingRows[0];
-    if (!existing) {
-      throw new Error('Surat tidak ditemukan.');
-    }
-    if (existing.status === 'CANCELLED') {
-      throw new Error('Surat yang telah dibatalkan tidak dapat diubah kembali.');
-    }
-
-    // If REGISTERED, officialNumber and numbering components remain immutable
-    const updateData: Record<string, unknown> = {
-      subject: params.subject,
-      sender: params.sender,
-      recipient: params.recipient,
-      destination: params.destination,
-      summary: params.summary,
-      adminNotes: params.adminNotes,
-      updatedAt: new Date(),
-    };
-
-    if (existing.category === 'INCOMING' && params.externalOriginalNumber !== undefined) {
-      if (existing.status === 'REGISTERED' && params.externalOriginalNumber.trim().length < 2) {
-        throw new Error('Nomor asli pengirim wajib diisi.');
+    return await db.transaction(async tx => {
+      const existingRows = await tx.select().from(letters).where(and(eq(letters.id, params.letterId),
+        params.userRole === 'STAFF' ? and(eq(letters.departmentId, params.restrictedDepartment!), staffClassificationFilter()) : undefined
+      )).for('update');
+      const existing = existingRows[0];
+      if (!existing) {
+        throw new Error('Surat tidak ditemukan.');
       }
-      updateData.externalOriginalNumber = params.externalOriginalNumber;
-    }
+      if (existing.status === 'CANCELLED') {
+        throw new Error('Surat yang telah dibatalkan tidak dapat diubah kembali.');
+      }
 
-    if (existing.status === 'DRAFT') {
-      if (params.letterDate) updateData.letterDate = params.letterDate;
-      if (params.departmentId) updateData.departmentId = params.departmentId;
-      if (params.letterTypeId) updateData.letterTypeId = params.letterTypeId;
-      if (params.classificationId) updateData.classificationId = params.classificationId;
-    }
+      // If REGISTERED, officialNumber and numbering components remain immutable
+      const updateData: Record<string, unknown> = {
+        subject: params.subject,
+        sender: params.sender,
+        recipient: params.recipient,
+        destination: params.destination,
+        summary: params.summary,
+        adminNotes: params.adminNotes,
+        updatedAt: new Date(),
+      };
 
-    const updatedRows = await db
-      .update(letters)
-      .set(updateData)
-      .where(and(eq(letters.id, params.letterId), eq(letters.status, existing.status),
-        eq(letters.departmentId, existing.departmentId)))
-      .returning();
+      if (existing.category === 'INCOMING' && params.externalOriginalNumber !== undefined) {
+        if (existing.status === 'REGISTERED' && params.externalOriginalNumber.trim().length < 2) {
+          throw new Error('Nomor asli pengirim wajib diisi.');
+        }
+        updateData.externalOriginalNumber = params.externalOriginalNumber;
+      }
 
-    const updated = updatedRows[0];
-    if (!updated) throw new Error('Status atau departemen surat berubah. Muat ulang surat.');
+      if (existing.status === 'DRAFT') {
+        if (params.letterDate) updateData.letterDate = params.letterDate;
+        if (params.departmentId) updateData.departmentId = params.departmentId;
+        if (params.letterTypeId) updateData.letterTypeId = params.letterTypeId;
+        if (params.classificationId) updateData.classificationId = params.classificationId;
+      }
 
-    await recordAuditLog({
-      userUid: params.userUid,
-      userName: params.userName,
-      userRole: params.userRole,
-      action: 'UPDATE_LETTER',
-      entityType: 'LETTER',
-      entityId: String(existing.id),
-      description: `Memperbarui informasi surat ${existing.officialNumber || existing.letterCode}`,
-      beforeValue: existing,
-      afterValue: updated,
+      const updatedRows = await tx
+        .update(letters)
+        .set(updateData)
+        .where(and(eq(letters.id, params.letterId), eq(letters.status, existing.status),
+          eq(letters.departmentId, existing.departmentId)))
+        .returning();
+
+      const updated = updatedRows[0];
+      if (!updated) throw new Error('Status atau departemen surat berubah. Muat ulang surat.');
+
+      await recordAuditLog({
+        userUid: params.userUid,
+        userName: params.userName,
+        userRole: params.userRole,
+        action: 'UPDATE_LETTER',
+        entityType: 'LETTER',
+        entityId: String(existing.id),
+        description: `Memperbarui informasi surat ${existing.officialNumber || existing.letterCode}`,
+        beforeValue: existing,
+        afterValue: updated,
+      }, tx);
+
+      return updated;
     });
-
-    return updated;
   } catch (error) {
     console.error('Failed to update letter details:', error);
     throw new Error(
@@ -1381,6 +1403,7 @@ export async function cancelLetter(params: {
 }
 
 export async function queryLetters(filters: {
+  staffOnly?: boolean;
   report?: boolean;
   sortField?: 'officialNumber' | 'subject' | 'letterDate';
   sortDir?: 'asc' | 'desc';
@@ -1390,6 +1413,7 @@ export async function queryLetters(filters: {
   letterTypeId?: number;
   classificationId?: number;
   status?: string;
+  month?: string;
   year?: string;
   dateFrom?: string;
   dateTo?: string;
@@ -1404,6 +1428,7 @@ export async function queryLetters(filters: {
     const offset = (page - 1) * limit;
 
     const conditions = [];
+    if (filters.staffOnly) conditions.push(staffClassificationFilter());
     if (filters.category && filters.category !== 'ALL') conditions.push(eq(letters.category, filters.category));
     if (filters.departmentId) conditions.push(eq(letters.departmentId, filters.departmentId));
     if (filters.letterTypeId) conditions.push(eq(letters.letterTypeId, filters.letterTypeId));
@@ -1411,6 +1436,9 @@ export async function queryLetters(filters: {
     if (filters.status && filters.status !== 'ALL') conditions.push(eq(letters.status, filters.status));
     if (filters.dateFrom) conditions.push(gte(letters.letterDate, filters.dateFrom));
     if (filters.dateTo) conditions.push(lte(letters.letterDate, filters.dateTo));
+    if (filters.month && /^(0[1-9]|1[0-2])$/.test(filters.month)) {
+      conditions.push(ilike(letters.letterDate, `____-${filters.month}-%`));
+    }
     if (filters.year && filters.year !== 'ALL') conditions.push(ilike(letters.letterDate, `${filters.year}-%`));
     if (filters.search?.trim()) {
       const q = `%${filters.search.trim()}%`;
@@ -1465,10 +1493,12 @@ export async function queryLetters(filters: {
   }
 }
 
-export async function getLetterDetailById(letterId: number) {
+export async function getLetterDetailById(letterId: number, staffDepartment?: number) {
   try {
     await ensureSeeded();
-    const rows = await db.select().from(letters).where(eq(letters.id, letterId));
+    const rows = await db.select().from(letters).where(and(eq(letters.id, letterId),
+      staffDepartment == null ? undefined : and(eq(letters.departmentId, staffDepartment), staffClassificationFilter())
+    ));
     const row = rows[0];
     if (!row) return null;
 
@@ -1495,7 +1525,11 @@ export async function getLetterDetailById(letterId: number) {
       letterType: lType || null,
       classification: lClass || null,
       attachments,
-      historyLogs,
+      // Snapshots can contain text from an earlier classification or department.
+      historyLogs: staffDepartment == null ? historyLogs : historyLogs.map(log => ({
+        ...log, beforeValueJson: null, afterValueJson: null, metadataJson: null,
+        description: 'Aktivitas surat', reason: null,
+      })),
     };
   } catch (error) {
     console.error('Database query failed in getLetterDetailById:', error);
@@ -1504,7 +1538,7 @@ export async function getLetterDetailById(letterId: number) {
 }
 
 export async function getDashboardAnalytics(filters: {
-  hideAudits?: boolean;
+  staffOnly?: boolean;
   year?: string;
   month?: string;
   departmentId?: number;
@@ -1512,45 +1546,39 @@ export async function getDashboardAnalytics(filters: {
   try {
     await ensureSeeded();
 
-    const targetYear = filters.year || String(new Date().getFullYear());
+    const targetYear = filters.year || String(officeYear());
     const targetMonth = filters.month && filters.month !== 'ALL' ? filters.month.padStart(2, '0') : null;
 
     // Push year + dept filter to SQL — avoids loading all-time data into memory
     const sqlConds = [];
+    if (filters.staffOnly) sqlConds.push(staffClassificationFilter());
     if (targetYear !== 'ALL') sqlConds.push(ilike(letters.letterDate, `${targetYear}-%`));
     if (filters.departmentId) sqlConds.push(eq(letters.departmentId, filters.departmentId));
+    if (targetMonth) sqlConds.push(ilike(letters.letterDate, `____-${targetMonth}-%`));
     const whereLetters = sqlConds.length > 0 ? and(...sqlConds) : undefined;
 
     const [filteredLetters, allDepts, allTypes, recentAudits] = await Promise.all([
       db.select().from(letters).where(whereLetters).orderBy(desc(letters.letterDate), desc(letters.id)),
       db.select().from(departments),
       db.select().from(letterTypes),
-      filters.hideAudits ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
+      filters.staffOnly ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
     ]);
 
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
     const typeMap = Object.fromEntries(allTypes.map((t) => [t.id, t]));
 
-    const _now = new Date();
-    const currentMonthPrefix = targetMonth
-      ? `${targetYear}-${targetMonth}`
-      : `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}`;
 
     const totalRegistered = filteredLetters.filter((l) => l.status === 'REGISTERED').length;
     const totalDraft = filteredLetters.filter((l) => l.status === 'DRAFT').length;
     const totalCancelled = filteredLetters.filter((l) => l.status === 'CANCELLED').length;
 
-    const monthLetters = filteredLetters.filter((l) =>
-      targetMonth ? l.letterDate.startsWith(currentMonthPrefix) : true
-    );
-
-    const outgoingCount = monthLetters.filter(
+    const outgoingCount = filteredLetters.filter(
       (l) => l.category === 'OUTGOING' && l.status === 'REGISTERED'
     ).length;
-    const incomingCount = monthLetters.filter(
+    const incomingCount = filteredLetters.filter(
       (l) => l.category === 'INCOMING' && l.status === 'REGISTERED'
     ).length;
-    const internalCount = monthLetters.filter(
+    const internalCount = filteredLetters.filter(
       (l) => l.category === 'INTERNAL' && l.status === 'REGISTERED'
     ).length;
 
@@ -1569,7 +1597,7 @@ export async function getDashboardAnalytics(filters: {
       };
     });
 
-    const byDepartment = allDepts.map((d) => {
+    const byDepartment = allDepts.filter(d => !filters.departmentId || filters.departmentId === d.id).map((d) => {
       const deptLetters = filteredLetters.filter((l) => l.departmentId === d.id);
       return {
         id: d.id,

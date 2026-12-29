@@ -1,3 +1,4 @@
+import { applicableRules, officeDate } from '../lib/letterDates.ts';
 import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
 import {
@@ -67,7 +68,7 @@ export function LetterFormView({
   const [classificationId, setClassificationId] = useState<number>(activeClass[0]?.id || 1);
   const [numberingRuleId, setNumberingRuleId] = useState<number | undefined>(undefined);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = officeDate();
   const [letterDate, setLetterDate] = useState<string>(todayStr);
   const [registrationDate, setRegistrationDate] = useState<string>(todayStr);
   const [externalOriginalNumber, setExternalOriginalNumber] = useState<string>('');
@@ -82,6 +83,9 @@ export function LetterFormView({
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
+  // One identity per form. A lost response must not allocate another number.
+  const [requestKey] = useState(() => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, '0')).join(''));
   const [submitting, setSubmitting] = useState(false);
   const guard = useFormGuard(submitting);
   const [error, setError] = useState<string | null>(null);
@@ -90,6 +94,8 @@ export function LetterFormView({
   useEffect(() => {
     if (error) errorBox.current?.scrollIntoView({ block: 'center' });
   }, [error]);
+
+  const availableRules = applicableRules(numberingRules, category, letterDate);
 
   // Sync valid letterTypeId when category changes
   useEffect(() => {
@@ -100,11 +106,12 @@ export function LetterFormView({
       setLetterTypeId(validForCat[0].id);
     }
 
-    const matchingRules = numberingRules.filter(
-      (r) => r.isActive && (r.category === category || r.category === 'ALL')
-    );
-    setNumberingRuleId(matchingRules[0]?.id);
-  }, [category, letterTypes, numberingRules]);
+  }, [category, letterTypes]);
+
+  useEffect(() => {
+    const matches = applicableRules(numberingRules, category, letterDate);
+    setNumberingRuleId(id => matches.some(r => r.id === id) ? id : matches[0]?.id);
+  }, [category, letterDate, numberingRules]);
 
   // Live Numbering Preview based on Tanggal Surat (letterDate)
   useEffect(() => {
@@ -163,6 +170,7 @@ export function LetterFormView({
     setSubmitting(true);
     try {
       const created = await apiRequest<LetterRecord>('/api/letters', {
+        headers: { 'Idempotency-Key': requestKey },
         method: 'POST',
         body: JSON.stringify({
           category,
@@ -424,9 +432,8 @@ export function LetterFormView({
               }
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
-              {numberingRules
-                .filter((r) => r.isActive && (r.category === category || r.category === 'ALL'))
-                .map((r) => (
+              {!availableRules.length && <option value="">Tidak ada aturan pada tanggal ini</option>}
+              {availableRules.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name} ({r.formatTemplate})
                   </option>
@@ -449,7 +456,7 @@ export function LetterFormView({
               type="text"
               value={externalOriginalNumber}
               onChange={(e) => setExternalOriginalNumber(e.target.value)}
-              placeholder="Contoh: 412/DIR-MSP/X/2026 atau B-889/KPP.0402/2026"
+              placeholder="Contoh: 412/DIR-MSP/X/YYYY atau B-889/KPP.0402/YYYY"
               className="w-full px-3.5 py-2 text-xs font-mono bg-white border border-teal-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
           </div>

@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local data and recovery archives
+uploads/
+backups/
+*.dump

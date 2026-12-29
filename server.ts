@@ -1,3 +1,6 @@
+import { requestToken } from './src/middleware/auth.ts';
+import { validateAttachment } from './src/lib/attachmentValidation.ts';
+import { officeYear } from './src/lib/letterDates.ts';
 import { issueSession, revokeSession } from './src/lib/sessions.ts';
 import express, { Request, Response, NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -25,6 +28,7 @@ import {
   authenticateWithCredentials,
   cancelLetter,
   createOrRegisterLetter,
+  DuplicateRequestError, staffLevels, staffClassificationFilter,
   ensureIndexes,
   ensureInitialAdmin,
   ensureSeeded,
@@ -102,7 +106,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (!origin || allowed.includes(origin) || process.env.NODE_ENV !== 'production') {
     if (origin) res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,x-demo-uid');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,x-demo-uid,Idempotency-Key');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -136,36 +140,9 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-const ALLOWED_MIMES = [
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/msword',
-  'image/jpeg',
-  'image/png',
-];
-
-const multerFileFilter = (_req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-  const ext = path.extname(file.originalname).toLowerCase();
-  const validExt = ['.pdf', '.docx', '.doc', '.jpg', '.jpeg', '.png'].includes(ext);
-  if (ALLOWED_MIMES.includes(file.mimetype) || validExt) {
-    cb(null, true);
-  } else {
-    cb(new Error('Format file tidak didukung. Gunakan PDF, DOCX, JPG, atau PNG.'));
-  }
-};
-
-// When GCS is configured: use memory storage (buffer); otherwise write to local disk
 const upload = multer({
-  storage: IS_GCS
-    ? multer.memoryStorage()
-    : multer.diskStorage({
-        destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
-        filename: (_req, file, cb) => {
-          cb(null, generateStoredName(file.originalname));
-        },
-      }),
-  limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: multerFileFilter,
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
 });
 
 // Simple rate limiter for authentication endpoints
@@ -226,6 +203,18 @@ app.get('/api/auth/demo-accounts', async (_req, res) => {
   }
 });
 
+function clientSession(req: Request, res: Response, token: string) {
+  res.set('Cache-Control', 'no-store');
+  if (req.get('X-Surat-Client') !== 'browser') return token;
+  const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(req.hostname);
+  res.cookie('surat_session', token, {
+    httpOnly: true, sameSite: 'strict', path: '/api', maxAge: 8 * 3600_000,
+    secure: req.secure || (process.env.NODE_ENV === 'production' && !local),
+  });
+  // A stale tab must never act as a newly signed-in account.
+  return 'cookie_' + token.slice(8, 24);
+}
+
 app.post('/api/auth/login', async (req, res) => {
   try {
     const ip = req.ip || 'unknown';
@@ -244,24 +233,27 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: parsed.error.issues[0].message });
     }
 
-    const user = await authenticateWithCredentials(parsed.data.email, parsed.data.password);
-    if (!user || (process.env.NODE_ENV === 'production' && (user.isDemo || (user.uid.startsWith('admin-init-') && parsed.data.password === 'Admin123!')))) {
+    const result = await db.transaction(async tx => {
+      const user = await authenticateWithCredentials(parsed.data.email, parsed.data.password, tx);
+      if (!user) return null;
+      await recordAuditLog({
+        userUid: user.uid,
+        userName: user.name,
+        userRole: user.roleCode,
+        action: 'LOGIN',
+        entityType: 'AUTH',
+        entityId: user.uid,
+        description: `Pengguna ${user.name} (${user.roleCode}) berhasil login melalui kredensial email.`,
+        metadata: { ip },
+      }, tx);
+      return { user, token: await issueSession(user.uid, tx) };
+    });
+    if (!result) {
       return res.status(401).json({ error: 'Email atau password tidak sesuai, atau akun nonaktif.' });
     }
-
-    await recordAuditLog({
-      userUid: user.uid,
-      userName: user.name,
-      userRole: user.roleCode,
-      action: 'LOGIN',
-      entityType: 'AUTH',
-      entityId: user.uid,
-      description: `Pengguna ${user.name} (${user.roleCode}) berhasil login melalui kredensial email.`,
-      metadata: { ip },
-    });
-
+    const { user, token } = result;
     res.json({
-      token: await issueSession(user.uid),
+      token: clientSession(req, res, token),
       user: {
         id: user.id,
         uid: user.uid,
@@ -293,18 +285,20 @@ app.post('/api/auth/switch-demo', requireAuth, async (req: AuthRequest, res) => 
       return res.status(404).json({ error: 'Akun demo tidak ditemukan atau nonaktif.' });
     }
 
-    await recordAuditLog({
-      userUid: user.uid,
-      userName: user.name,
-      userRole: user.roleCode,
-      action: 'LOGIN',
-      entityType: 'AUTH',
-      entityId: user.uid,
-      description: `Beralih sesi aktif ke akun ${user.name} (Role: ${user.roleCode}).`,
+    const token = await db.transaction(async tx => {
+      await recordAuditLog({
+        userUid: user.uid,
+        userName: user.name,
+        userRole: user.roleCode,
+        action: 'LOGIN',
+        entityType: 'AUTH',
+        entityId: user.uid,
+        description: `Beralih sesi aktif ke akun ${user.name} (Role: ${user.roleCode}).`,
+      }, tx);
+      return issueSession(user.uid, tx);
     });
-
     res.json({
-      token: await issueSession(user.uid),
+      token: clientSession(req, res, token),
       user: {
         id: user.id,
         uid: user.uid,
@@ -351,7 +345,9 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
 
 app.post('/api/auth/logout', requireAuth, async (req: AuthRequest, res) => {
   try {
-    await revokeSession(req.headers.authorization!.slice(7));
+    const token = requestToken(req)!;
+    if (token.startsWith('session_')) await revokeSession(token);
+    if (!req.headers.authorization) res.clearCookie('surat_session', { path: '/api' });
     if (req.authUser) {
       await recordAuditLog({
         userUid: req.authUser.uid,
@@ -382,10 +378,15 @@ async function checkDepartment(req: AuthRequest, res: Response, next: NextFuncti
   const user = req.authUser!;
   if (user.roleCode !== 'STAFF') return next();
   const dept = user.departmentId;
-  const denied = () => res.status(403).json({ error: 'Akses dibatasi ke departemen Anda.' });
+  const denied = () => res.status(403).json({ error: 'Departemen atau klasifikasi surat di luar hak akses Anda.' });
   if (!dept) return denied();
   if ([req.query.departmentId, req.body?.departmentId].some(id => id != null && Number(id) !== dept)) {
     return denied();
+  }
+  if (req.body?.classificationId != null) {
+    const [classification] = await db.select().from(letterClassifications)
+      .where(eq(letterClassifications.id, Number(req.body.classificationId)));
+    if (!classification || !staffLevels.includes(classification.confidentialityLevel)) return denied();
   }
   if (req.params.id) {
     const id = Number(req.params.id);
@@ -393,9 +394,9 @@ async function checkDepartment(req: AuthRequest, res: Response, next: NextFuncti
     const [match] = req.path.startsWith('/api/attachments/')
       ? await db.select({ id: letters.id }).from(letterAttachments)
           .innerJoin(letters, eq(letters.id, letterAttachments.letterId))
-          .where(and(eq(letterAttachments.id, id), eq(letters.departmentId, dept)))
+          .where(and(eq(letterAttachments.id, id), eq(letters.departmentId, dept), staffClassificationFilter()))
       : await db.select({ id: letters.id }).from(letters)
-          .where(and(eq(letters.id, id), eq(letters.departmentId, dept)));
+          .where(and(eq(letters.id, id), eq(letters.departmentId, dept), staffClassificationFilter()));
     if (!match) return denied();
   }
   next();
@@ -408,10 +409,10 @@ function departmentFilter(req: AuthRequest) {
 
 app.get('/api/dashboard', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
-    const year = (req.query.year as string) || String(new Date().getFullYear());
+    const year = (req.query.year as string) || String(officeYear());
     const month = (req.query.month as string) || 'ALL';
     const departmentId = departmentFilter(req);
-    const data = await getDashboardAnalytics({ year, month, departmentId, hideAudits: req.authUser!.roleCode === 'STAFF' });
+    const data = await getDashboardAnalytics({ year, month, departmentId, staffOnly: req.authUser!.roleCode === 'STAFF' });
     res.json(data);
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memuat analitik dashboard.' });
@@ -437,7 +438,7 @@ app.get('/api/master-bundle', requireAuth, async (req: AuthRequest, res) => {
     res.json({
       departments: req.authUser!.roleCode === 'STAFF' ? depts.filter(d => d.id === req.authUser!.departmentId) : depts,
       letterTypes: types,
-      classifications,
+      classifications: req.authUser!.roleCode === 'STAFF' ? classifications.filter(c => staffLevels.includes(c.confidentialityLevel)) : classifications,
       numberingRules: rules,
       numberingCounters: req.authUser!.roleCode === 'STAFF' ? [] : counters,
       companySettings: settingsRows[0] || null,
@@ -473,16 +474,19 @@ app.post(
         return res.status(409).json({ error: `Kode departemen "${parsed.data.code}" sudah digunakan.` });
       }
 
-      const [created] = await db.insert(departments).values(parsed.data).returning();
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_MASTER_DATA',
-        entityType: 'DEPARTMENT',
-        entityId: String(created.id),
-        description: `Menambahkan departemen baru: ${created.code} - ${created.name}`,
-        afterValue: created,
+      const created = await db.transaction(async tx => {
+        const [created] = await tx.insert(departments).values(parsed.data).returning();
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_MASTER_DATA',
+          entityType: 'DEPARTMENT',
+          entityId: String(created.id),
+          description: `Menambahkan departemen baru: ${created.code} - ${created.name}`,
+          afterValue: created,
+        }, tx);
+        return created;
       });
       res.status(201).json(created);
     } catch (error: any) {
@@ -522,22 +526,26 @@ app.put(
         return res.status(409).json({ error: `Kode departemen "${parsed.data.code}" sudah digunakan.` });
       }
 
-      const [updated] = await db
-        .update(departments)
-        .set({ ...parsed.data, updatedAt: new Date() })
-        .where(eq(departments.id, id))
-        .returning();
+      const updated = await db.transaction(async tx => {
+        const [previous] = await tx.select().from(departments).where(eq(departments.id, id)).for('update');
+        const [updated] = await tx
+          .update(departments)
+          .set({ ...parsed.data, updatedAt: new Date() })
+          .where(eq(departments.id, id))
+          .returning();
 
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_MASTER_DATA',
-        entityType: 'DEPARTMENT',
-        entityId: String(id),
-        description: `Memperbarui departemen ${updated.code} - ${updated.name}`,
-        beforeValue: existingRows[0],
-        afterValue: updated,
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_MASTER_DATA',
+          entityType: 'DEPARTMENT',
+          entityId: String(id),
+          description: `Memperbarui departemen ${updated.code} - ${updated.name}`,
+          beforeValue: previous,
+          afterValue: updated,
+        }, tx);
+        return updated;
       });
 
       res.json(updated);
@@ -574,16 +582,19 @@ app.post(
         return res.status(409).json({ error: `Kode jenis surat "${parsed.data.code}" sudah digunakan.` });
       }
 
-      const [created] = await db.insert(letterTypes).values(parsed.data).returning();
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_MASTER_DATA',
-        entityType: 'LETTER_TYPE',
-        entityId: String(created.id),
-        description: `Menambahkan jenis surat baru: ${created.code} - ${created.name}`,
-        afterValue: created,
+      const created = await db.transaction(async tx => {
+        const [created] = await tx.insert(letterTypes).values(parsed.data).returning();
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_MASTER_DATA',
+          entityType: 'LETTER_TYPE',
+          entityId: String(created.id),
+          description: `Menambahkan jenis surat baru: ${created.code} - ${created.name}`,
+          afterValue: created,
+        }, tx);
+        return created;
       });
       res.status(201).json(created);
     } catch (error: any) {
@@ -624,22 +635,26 @@ app.put(
         return res.status(409).json({ error: `Kode jenis surat "${parsed.data.code}" sudah digunakan.` });
       }
 
-      const [updated] = await db
-        .update(letterTypes)
-        .set({ ...parsed.data, updatedAt: new Date() })
-        .where(eq(letterTypes.id, id))
-        .returning();
+      const updated = await db.transaction(async tx => {
+        const [previous] = await tx.select().from(letterTypes).where(eq(letterTypes.id, id)).for('update');
+        const [updated] = await tx
+          .update(letterTypes)
+          .set({ ...parsed.data, updatedAt: new Date() })
+          .where(eq(letterTypes.id, id))
+          .returning();
 
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_MASTER_DATA',
-        entityType: 'LETTER_TYPE',
-        entityId: String(id),
-        description: `Memperbarui jenis surat ${updated.code} - ${updated.name}`,
-        beforeValue: existingRows[0],
-        afterValue: updated,
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_MASTER_DATA',
+          entityType: 'LETTER_TYPE',
+          entityId: String(id),
+          description: `Memperbarui jenis surat ${updated.code} - ${updated.name}`,
+          beforeValue: previous,
+          afterValue: updated,
+        }, tx);
+        return updated;
       });
       res.json(updated);
     } catch (error: any) {
@@ -675,16 +690,19 @@ app.post(
         return res.status(409).json({ error: `Kode klasifikasi "${parsed.data.code}" sudah digunakan.` });
       }
 
-      const [created] = await db.insert(letterClassifications).values(parsed.data).returning();
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_MASTER_DATA',
-        entityType: 'CLASSIFICATION',
-        entityId: String(created.id),
-        description: `Menambahkan klasifikasi surat: ${created.code} - ${created.name}`,
-        afterValue: created,
+      const created = await db.transaction(async tx => {
+        const [created] = await tx.insert(letterClassifications).values(parsed.data).returning();
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_MASTER_DATA',
+          entityType: 'CLASSIFICATION',
+          entityId: String(created.id),
+          description: `Menambahkan klasifikasi surat: ${created.code} - ${created.name}`,
+          afterValue: created,
+        }, tx);
+        return created;
       });
       res.status(201).json(created);
     } catch (error: any) {
@@ -728,22 +746,26 @@ app.put(
         return res.status(409).json({ error: `Kode klasifikasi "${parsed.data.code}" sudah digunakan.` });
       }
 
-      const [updated] = await db
-        .update(letterClassifications)
-        .set({ ...parsed.data, updatedAt: new Date() })
-        .where(eq(letterClassifications.id, id))
-        .returning();
+      const updated = await db.transaction(async tx => {
+        const [previous] = await tx.select().from(letterClassifications).where(eq(letterClassifications.id, id)).for('update');
+        const [updated] = await tx
+          .update(letterClassifications)
+          .set({ ...parsed.data, updatedAt: new Date() })
+          .where(eq(letterClassifications.id, id))
+          .returning();
 
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_MASTER_DATA',
-        entityType: 'CLASSIFICATION',
-        entityId: String(id),
-        description: `Memperbarui klasifikasi surat ${updated.code}`,
-        beforeValue: existingRows[0],
-        afterValue: updated,
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_MASTER_DATA',
+          entityType: 'CLASSIFICATION',
+          entityId: String(id),
+          description: `Memperbarui klasifikasi surat ${updated.code}`,
+          beforeValue: previous,
+          afterValue: updated,
+        }, tx);
+        return updated;
       });
       res.json(updated);
     } catch (error: any) {
@@ -770,7 +792,7 @@ app.post(
         digitPadding: z.number().int().min(2).max(6),
         separator: z.string().min(1).max(3),
         isActive: z.boolean().default(true),
-        effectiveDate: z.string().min(8),
+        effectiveDate: z.string().date(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -788,18 +810,17 @@ app.post(
             dateSource: 'LETTER_DATE', // Locked to Tanggal Surat per confirmed decision
           })
           .returning();
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_NUMBERING_RULE',
+          entityType: 'NUMBERING_RULE',
+          entityId: String(created.id),
+          description: `Membuat aturan penomoran baru: ${created.name} (${created.formatTemplate})`,
+          afterValue: created,
+        }, tx);
         return created;
-      });
-
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_NUMBERING_RULE',
-        entityType: 'NUMBERING_RULE',
-        entityId: String(created.id),
-        description: `Membuat aturan penomoran baru: ${created.name} (${created.formatTemplate})`,
-        afterValue: created,
       });
       res.status(201).json(created);
     } catch (error: any) {
@@ -826,7 +847,7 @@ app.put(
         digitPadding: z.number().int().min(2).max(6),
         separator: z.string().min(1).max(3),
         isActive: z.boolean(),
-        effectiveDate: z.string().min(8),
+        effectiveDate: z.string().date(),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -852,19 +873,18 @@ app.put(
           })
           .where(eq(numberingRules.id, id))
           .returning();
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_NUMBERING_RULE',
+          entityType: 'NUMBERING_RULE',
+          entityId: String(id),
+          description: `Memperbarui aturan penomoran "${updated.name}" (${updated.formatTemplate}). Nomor surat historis tetap tidak berubah.`,
+          beforeValue: rules.find(r => r.id === id),
+          afterValue: updated,
+        }, tx);
         return updated;
-      });
-
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_NUMBERING_RULE',
-        entityType: 'NUMBERING_RULE',
-        entityId: String(id),
-        description: `Memperbarui aturan penomoran "${updated.name}" (${updated.formatTemplate}). Nomor surat historis tetap tidak berubah.`,
-        beforeValue: existingRows[0],
-        afterValue: updated,
       });
 
       res.json(updated);
@@ -896,30 +916,33 @@ app.put(
         return res.status(400).json({ error: parsed.error.issues[0].message });
       }
 
-      const existing = await db.select().from(companySettings);
-      let updated;
-      if (existing.length > 0) {
-        const rows = await db
-          .update(companySettings)
-          .set({ ...parsed.data, updatedAt: new Date() })
-          .where(eq(companySettings.id, existing[0].id))
-          .returning();
-        updated = rows[0];
-      } else {
-        const rows = await db.insert(companySettings).values(parsed.data).returning();
-        updated = rows[0];
-      }
+      const updated = await db.transaction(async tx => {
+        const existing = await tx.select().from(companySettings).for('update');
+        let updated;
+        if (existing.length > 0) {
+          const rows = await tx
+            .update(companySettings)
+            .set({ ...parsed.data, updatedAt: new Date() })
+            .where(eq(companySettings.id, existing[0].id))
+            .returning();
+          updated = rows[0];
+        } else {
+          const rows = await tx.insert(companySettings).values(parsed.data).returning();
+          updated = rows[0];
+        }
 
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_COMPANY_SETTINGS',
-        entityType: 'COMPANY_SETTINGS',
-        entityId: String(updated.id),
-        description: `Memperbarui identitas perusahaan: ${updated.companyName} (${updated.companyCode})`,
-        beforeValue: existing[0] || null,
-        afterValue: updated,
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_COMPANY_SETTINGS',
+          entityType: 'COMPANY_SETTINGS',
+          entityId: String(updated.id),
+          description: `Memperbarui identitas perusahaan: ${updated.companyName} (${updated.companyCode})`,
+          beforeValue: existing[0] || null,
+          afterValue: updated,
+        }, tx);
+        return updated;
       });
 
       res.json(updated);
@@ -958,12 +981,14 @@ app.post('/api/numbering/preview', requireAuth, restrictDepartment, async (req: 
 app.get('/api/letters', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const result = await queryLetters({
+      staffOnly: req.authUser!.roleCode === 'STAFF',
       search: req.query.search as string | undefined,
       category: req.query.category as string | undefined,
       departmentId: departmentFilter(req),
       letterTypeId: req.query.letterTypeId ? Number(req.query.letterTypeId) : undefined,
       classificationId: req.query.classificationId ? Number(req.query.classificationId) : undefined,
       status: req.query.status as string | undefined,
+      month: req.query.month as string | undefined,
       year: req.query.year as string | undefined,
       dateFrom: req.query.dateFrom as string | undefined,
       dateTo: req.query.dateTo as string | undefined,
@@ -982,7 +1007,7 @@ app.get('/api/letters', requireAuth, restrictDepartment, async (req: AuthRequest
 app.get('/api/letters/:id', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
-    const detail = await getLetterDetailById(id);
+    const detail = await getLetterDetailById(id, req.authUser!.roleCode === 'STAFF' ? departmentFilter(req) : undefined);
     if (!detail) {
       return res.status(404).json({ error: 'Data surat tidak ditemukan.' });
     }
@@ -1031,7 +1056,12 @@ app.post(
         });
       }
 
+      const requestKey = req.get('Idempotency-Key');
+      if (requestKey !== undefined && !/^[a-zA-Z0-9_-]{16,128}$/.test(requestKey)) {
+        return res.status(400).json({ error: 'Kunci registrasi tidak valid.' });
+      }
       const created = await createOrRegisterLetter({
+        requestKey,
         ...parsed.data,
         userUid: req.authUser!.uid,
         userName: req.authUser!.name,
@@ -1040,7 +1070,7 @@ app.post(
 
       res.status(201).json(created);
     } catch (error: any) {
-      res.status(400).json({ error: error.message || 'Gagal memproses registrasi surat.' });
+      res.status(error instanceof DuplicateRequestError ? 409 : 400).json({ error: error.message || 'Gagal memproses registrasi surat.' });
     }
   }
 );
@@ -1071,6 +1101,7 @@ app.put(
       }
 
       const updated = await updateLetterDetails({
+        restrictedDepartment: departmentFilter(req),
         letterId,
         ...parsed.data,
         userUid: req.authUser!.uid,
@@ -1154,45 +1185,33 @@ app.post(
         return res.status(400).json({ error: 'Tidak ada berkas yang diunggah.' });
       }
 
-      const existingRows = await db.select().from(letters).where(eq(letters.id, letterId));
-      if (!existingRows[0]) {
-        // Clean up the uploaded temp file on 404
-        if (!IS_GCS && req.file?.path) fs.unlink(req.file.path, () => {});
-        return res.status(404).json({ error: 'Surat tidak ditemukan.' });
-      }
-
-      if (existingRows[0].status === 'CANCELLED') {
-        if (!IS_GCS && req.file.path) fs.unlink(req.file.path, () => {});
-        return res.status(409).json({ error: 'Lampiran surat yang dibatalkan tidak dapat diubah.' });
-      }
-
-      // Persist to GCS if configured; disk storage already written by multer
-      const storedName = req.file.filename ?? generateStoredName(req.file.originalname);
-      if (IS_GCS && req.file.buffer) {
-        await saveFile(req.file.buffer, storedName, req.file.mimetype || 'application/octet-stream');
-      }
-
-      const [attachment] = await db
-        .insert(letterAttachments)
-        .values({
-          letterId,
-          fileName: req.file.originalname,
-          storedName,
-          mimeType: req.file.mimetype || 'application/octet-stream',
-          fileSize: req.file.size,
-          uploadedByName: req.authUser!.name,
-        })
-        .returning();
-
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPLOAD_ATTACHMENT',
-        entityType: 'ATTACHMENT',
-        entityId: String(attachment.id),
-        description: `Mengunggah lampiran "${req.file.originalname}" (${Math.round(req.file.size / 1024)} KB) pada surat ${existingRows[0].officialNumber || existingRows[0].letterCode}`,
-        afterValue: attachment,
+      const file = req.file;
+      const mimeType = validateAttachment(file);
+      const storedName = generateStoredName(file.originalname);
+      const user = req.authUser!;
+      let stored = false;
+      const attachment = await db.transaction(async tx => {
+        const [parent] = await tx.select().from(letters).where(and(eq(letters.id, letterId),
+          user.roleCode === 'STAFF' ? and(eq(letters.departmentId, user.departmentId!), staffClassificationFilter()) : undefined
+        )).for('update');
+        if (!parent || parent.status === 'CANCELLED') throw new Error('Lampiran surat ini tidak dapat diubah.');
+        if (IS_GCS) await saveFile(file.buffer, storedName, mimeType);
+        else await fs.promises.writeFile(path.join(UPLOADS_DIR, storedName), file.buffer, { flag: 'wx' });
+        stored = true;
+        const [created] = await tx.insert(letterAttachments).values({
+          letterId, fileName: file.originalname, storedName, mimeType,
+          fileSize: file.size, uploadedByName: user.name,
+        }).returning();
+        await recordAuditLog({
+          userUid: user.uid, userName: user.name, userRole: user.roleCode,
+          action: 'UPLOAD_ATTACHMENT', entityType: 'ATTACHMENT', entityId: String(created.id),
+          description: `Mengunggah lampiran "${file.originalname}" pada surat ${parent.officialNumber || parent.letterCode}`,
+          afterValue: created,
+        }, tx);
+        return created;
+      }).catch(async error => {
+        if (stored) await removeFile(storedName, UPLOADS_DIR);
+        throw error;
       });
 
       res.status(201).json(attachment);
@@ -1229,7 +1248,7 @@ app.get('/api/attachments/:id/download', requireAuth, restrictDepartment, async 
       }
     }
 
-    const inline = req.query.inline === 'true';
+    const inline = req.query.inline === 'true' && ['application/pdf', 'image/png', 'image/jpeg'].includes(att.mimeType);
     res.setHeader('Content-Type', att.mimeType);
     res.setHeader(
       'Content-Disposition',
@@ -1259,24 +1278,25 @@ app.delete(
         return res.status(404).json({ error: 'Lampiran tidak ditemukan.' });
       }
 
-      const [parent] = await db.select({ status: letters.status }).from(letters).where(eq(letters.id, att.letterId));
-      if (!parent || parent.status === 'CANCELLED') {
-        return res.status(409).json({ error: 'Lampiran surat ini tidak dapat dihapus.' });
-      }
-      await removeFile(att.storedName, UPLOADS_DIR);
-      await db.delete(letterAttachments).where(eq(letterAttachments.id, id));
-
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'DELETE_ATTACHMENT',
-        entityType: 'ATTACHMENT',
-        entityId: String(id),
-        description: `Menghapus lampiran "${att.fileName}" dari surat ID #${att.letterId}`,
-        beforeValue: att,
+      const user = req.authUser!;
+      const deleted = await db.transaction(async tx => {
+        const [parent] = await tx.select().from(letters).where(and(eq(letters.id, att.letterId),
+          user.roleCode === 'STAFF' ? and(eq(letters.departmentId, user.departmentId!), staffClassificationFilter()) : undefined
+        )).for('update');
+        if (!parent || parent.status === 'CANCELLED') return false;
+        const removed = await tx.delete(letterAttachments).where(eq(letterAttachments.id, id)).returning();
+        if (!removed.length) return false;
+        await recordAuditLog({
+          userUid: user.uid, userName: user.name, userRole: user.roleCode,
+          action: 'DELETE_ATTACHMENT', entityType: 'ATTACHMENT', entityId: String(id),
+          description: `Menghapus lampiran "${att.fileName}" dari surat ID #${att.letterId}`,
+          beforeValue: att,
+        }, tx);
+        return true;
       });
-
+      if (!deleted) return res.status(409).json({ error: 'Lampiran surat ini tidak dapat dihapus.' });
+      await removeFile(att.storedName, UPLOADS_DIR).catch(error =>
+        log.error('File cleanup failed after attachment deletion', error, { storedName: att.storedName }));
       res.json({ ok: true });
     } catch (error: any) {
       res.status(500).json({ error: error.message || 'Gagal menghapus lampiran.' });
@@ -1291,6 +1311,7 @@ app.delete(
 app.get('/api/reports', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const { items } = await queryLetters({
+      staffOnly: req.authUser!.roleCode === 'STAFF',
       category: req.query.category as string | undefined,
       departmentId: departmentFilter(req),
       letterTypeId: req.query.letterTypeId ? Number(req.query.letterTypeId) : undefined,
@@ -1424,29 +1445,32 @@ app.post('/api/users', requireAuth, requireRoles(['SUPER_ADMIN']), async (req: A
     }
 
     const uid = `user-${Date.now()}-${Math.round(Math.random() * 1000)}`;
-    const [created] = await db
-      .insert(users)
-      .values({
-        uid,
-        name: parsed.data.name,
-        email: parsed.data.email,
-        passwordHash: hashPassword(parsed.data.password),
-        roleCode: parsed.data.roleCode,
-        departmentId: parsed.data.departmentId,
-        isActive: parsed.data.isActive,
-        isDemo: false,
-      })
-      .returning();
+    const created = await db.transaction(async tx => {
+      const [created] = await tx
+        .insert(users)
+        .values({
+          uid,
+          name: parsed.data.name,
+          email: parsed.data.email,
+          passwordHash: hashPassword(parsed.data.password),
+          roleCode: parsed.data.roleCode,
+          departmentId: parsed.data.departmentId,
+          isActive: parsed.data.isActive,
+          isDemo: false,
+        })
+        .returning();
 
-    await recordAuditLog({
-      userUid: req.authUser!.uid,
-      userName: req.authUser!.name,
-      userRole: req.authUser!.roleCode,
-      action: 'UPDATE_USER_ROLE',
-      entityType: 'USER',
-      entityId: String(created.id),
-      description: `Menambahkan pengguna baru ${created.name} (${created.email}) dengan role ${created.roleCode}`,
-      afterValue: { ...created, passwordHash: '[REDACTED]' },
+      await recordAuditLog({
+        userUid: req.authUser!.uid,
+        userName: req.authUser!.name,
+        userRole: req.authUser!.roleCode,
+        action: 'UPDATE_USER_ROLE',
+        entityType: 'USER',
+        entityId: String(created.id),
+        description: `Menambahkan pengguna baru ${created.name} (${created.email}) dengan role ${created.roleCode}`,
+        afterValue: { ...created, passwordHash: '[REDACTED]' },
+      }, tx);
+      return created;
     });
 
     res.status(201).json({ ...created, passwordHash: undefined });
@@ -1490,26 +1514,30 @@ app.put(
         updateFields.passwordHash = hashPassword(parsed.data.newPassword.trim());
       }
 
-      const [updated] = await db
-        .update(users)
-        .set(updateFields)
-        .where(eq(users.id, id))
-        .returning();
+      const updated = await db.transaction(async tx => {
+        const [previous] = await tx.select().from(users).where(eq(users.id, id)).for('update');
+        const [updated] = await tx
+          .update(users)
+          .set(updateFields)
+          .where(eq(users.id, id))
+          .returning();
 
-      if (updateFields.passwordHash || !updated.isActive) {
-        await pool.query('DELETE FROM login_sessions WHERE uid = $1', [updated.uid]);
-      }
+        if (updateFields.passwordHash || !updated.isActive) {
+          await tx.execute(sql`DELETE FROM login_sessions WHERE uid = ${updated.uid}`);
+        }
 
-      await recordAuditLog({
-        userUid: req.authUser!.uid,
-        userName: req.authUser!.name,
-        userRole: req.authUser!.roleCode,
-        action: 'UPDATE_USER_ROLE',
-        entityType: 'USER',
-        entityId: String(id),
-        description: `Memperbarui profil & hak akses pengguna ${updated.name} (Role: ${updated.roleCode}, Aktif: ${updated.isActive})`,
-        beforeValue: { ...existingRows[0], passwordHash: '[REDACTED]' },
-        afterValue: { ...updated, passwordHash: '[REDACTED]' },
+        await recordAuditLog({
+          userUid: req.authUser!.uid,
+          userName: req.authUser!.name,
+          userRole: req.authUser!.roleCode,
+          action: 'UPDATE_USER_ROLE',
+          entityType: 'USER',
+          entityId: String(id),
+          description: `Memperbarui profil & hak akses pengguna ${updated.name} (Role: ${updated.roleCode}, Aktif: ${updated.isActive})`,
+          beforeValue: { ...previous, passwordHash: '[REDACTED]' },
+          afterValue: { ...updated, passwordHash: '[REDACTED]' },
+        }, tx);
+        return updated;
       });
 
       res.json({ ...updated, passwordHash: undefined });
@@ -1584,6 +1612,7 @@ app.post(
       const results: Array<{ name: string; category: string; passed: boolean; details: string }> = [];
 
       // Test 1: Format generation & Tanggal Surat base date verification
+      const year = officeYear();
       const fmtOct = formatLetterNumber({
         template: '{SEQ}/{DEPT}/{TYPE}/{ROMAN_MONTH}/{YEAR}',
         separator: '/',
@@ -1593,14 +1622,14 @@ app.post(
         deptCode: 'HRD',
         typeCode: 'SK',
         classCode: 'RAHASIA',
-        year: 2026,
+        year,
         month: 10,
       });
       results.push({
-        name: 'Generate Nomor Berdasarkan Format & Tanggal Surat (Romawi X/2026)',
+        name: `Generate Nomor Berdasarkan Format & Tanggal Surat (Romawi X/${year})`,
         category: 'Numbering Engine',
-        passed: fmtOct.formatted === '001/HRD/SK/X/2026',
-        details: `Hasil: ${fmtOct.formatted} (Ekspektasi: 001/HRD/SK/X/2026)`,
+        passed: fmtOct.formatted === `001/HRD/SK/X/${year}`,
+        details: `Hasil: ${fmtOct.formatted} (Ekspektasi: 001/HRD/SK/X/${year})`,
       });
 
       // Test 2: Month & Year rollover calculation
@@ -1613,14 +1642,14 @@ app.post(
         deptCode: 'GA',
         typeCode: 'UND',
         classCode: 'BIASA',
-        year: 2027,
+        year: year + 1,
         month: 1,
       });
       results.push({
-        name: 'Pergantian Bulan & Tahun Baru (Reset Urutan 2027 -> Romawi I/2027)',
+        name: `Pergantian Bulan & Tahun Baru (Reset Urutan ${year + 1} -> Romawi I/${year + 1})`,
         category: 'Numbering Engine',
-        passed: fmtJanNext.formatted === '001/GA/UND/I/2027',
-        details: `Hasil: ${fmtJanNext.formatted} (Ekspektasi: 001/GA/UND/I/2027)`,
+        passed: fmtJanNext.formatted === `001/GA/UND/I/${year + 1}`,
+        details: `Hasil: ${fmtJanNext.formatted} (Ekspektasi: 001/GA/UND/I/${year + 1})`,
       });
 
       // Test 3: Concurrency Atomic Counter Test (simultaneous allocations in PostgreSQL)

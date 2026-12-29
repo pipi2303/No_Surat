@@ -71,6 +71,10 @@ export async function ensureSchema(pool: Pool): Promise<void> {
       created_by_uid TEXT NOT NULL, created_by_name TEXT NOT NULL,
       created_at TIMESTAMP DEFAULT NOW(), updated_at TIMESTAMP DEFAULT NOW()
     );
+    CREATE TABLE IF NOT EXISTS letter_requests (
+      request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
+      letter_id INTEGER NOT NULL REFERENCES letters(id)
+    );
     CREATE TABLE IF NOT EXISTS letter_attachments (
       id SERIAL PRIMARY KEY, letter_id INTEGER NOT NULL, file_name TEXT NOT NULL,
       stored_name TEXT NOT NULL, mime_type TEXT NOT NULL, file_size INTEGER NOT NULL,

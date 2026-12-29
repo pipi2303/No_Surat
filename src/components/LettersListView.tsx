@@ -1,3 +1,4 @@
+import { officeYear } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
 import {
   ArrowUpDown,
@@ -22,7 +23,10 @@ import {
   RoleCode,
 } from '../types.ts';
 
+export type ArchiveFilters = { year: string; month: string; departmentId: string };
+
 interface LettersListViewProps {
+  initial?: ArchiveFilters;
   fixedCategory?: LetterCategory | 'ALL';
   externalSearchQuery?: string;
   dataRevision: number;
@@ -55,6 +59,7 @@ const CATEGORY_TITLES: Record<string, { title: string; subtitle: string }> = {
 };
 
 export function LettersListView({
+  initial,
   fixedCategory = 'ALL',
   externalSearchQuery = '',
   dataRevision,
@@ -67,11 +72,12 @@ export function LettersListView({
 }: LettersListViewProps) {
   const [search, setSearch] = useState(externalSearchQuery);
   const [category, setCategory] = useState<string>(fixedCategory);
-  const [departmentId, setDepartmentId] = useState<string>('');
+  const [departmentId, setDepartmentId] = useState(initial?.departmentId || '');
   const [letterTypeId, setLetterTypeId] = useState<string>('');
   const [classificationId, setClassificationId] = useState<string>('');
-  const [status, setStatus] = useState<string>('ALL');
-  const [year, setYear] = useState<string>('ALL');
+  const [status, setStatus] = useState<string>(initial ? 'REGISTERED' : 'ALL');
+  const [year, setYear] = useState(initial?.year || 'ALL');
+  const [month, setMonth] = useState(initial?.month || 'ALL');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
   const [page, setPage] = useState<number>(1);
@@ -104,6 +110,7 @@ export function LettersListView({
       if (letterTypeId) params.set('letterTypeId', letterTypeId);
       if (classificationId) params.set('classificationId', classificationId);
       if (status && status !== 'ALL') params.set('status', status);
+      if (month !== 'ALL') params.set('month', month);
       if (year && year !== 'ALL') params.set('year', year);
       if (dateFrom) params.set('dateFrom', dateFrom);
       if (dateTo) params.set('dateTo', dateTo);
@@ -147,6 +154,7 @@ export function LettersListView({
     letterTypeId,
     classificationId,
     status,
+    month,
     year,
     dateFrom,
     dateTo,
@@ -162,6 +170,7 @@ export function LettersListView({
     setLetterTypeId('');
     setClassificationId('');
     setStatus('ALL');
+    setMonth('ALL');
     setYear('ALL');
     setDateFrom('');
     setDateTo('');
@@ -361,12 +370,21 @@ export function LettersListView({
               className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
             >
               <option value="ALL">Semua Tahun</option>
-              {Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => (
+              {Array.from({ length: 5 }, (_, i) => officeYear() - 2 + i).map((y) => (
                 <option key={y} value={String(y)}>{y}</option>
               ))}
             </select>
           </div>
 
+          <label className="text-[11px] font-medium text-slate-500">Bulan Surat
+            <select value={month} className="block w-full mt-1 p-2 text-xs border rounded-lg"
+              onChange={e => { setMonth(e.target.value); setPage(1); }}>
+              <option value="ALL">Semua Bulan</option>
+              {Array.from({ length: 12 }, (_, i) => <option key={i} value={String(i + 1).padStart(2, '0')}>
+                {new Date(2000, i, 1).toLocaleString('id-ID', { month: 'long' })}
+              </option>)}
+            </select>
+          </label>
           <div>
             <label className="block text-[11px] font-medium text-slate-500 mb-1">
               Dari Tanggal Surat

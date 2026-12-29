@@ -1,3 +1,5 @@
+import type { ArchiveFilters } from './LettersListView.tsx';
+import { officeYear, officeTimeZone } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
@@ -21,7 +23,8 @@ interface DashboardViewProps {
   onSelectLetter: (letterId: number) => void;
   canCreate: boolean;
   onNavigateCreate: (defaultCategory?: 'OUTGOING' | 'INCOMING' | 'INTERNAL') => void;
-  onNavigateCategory: (cat: 'OUTGOING' | 'INCOMING' | 'INTERNAL') => void;
+  dataRevision: number;
+  onNavigateCategory: (cat: 'OUTGOING' | 'INCOMING' | 'INTERNAL', filters: ArchiveFilters) => void;
 }
 
 interface DashboardData {
@@ -73,16 +76,18 @@ export function DashboardView({
   onSelectLetter,
   canCreate,
   onNavigateCreate,
+  dataRevision,
   onNavigateCategory,
 }: DashboardViewProps) {
-  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [year, setYear] = useState(String(officeYear()));
   const [month, setMonth] = useState('ALL');
   const [departmentId, setDepartmentId] = useState<string>('ALL');
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchDashboard = async () => {
+  const [reload, setReload] = useState(0);
+  const fetchDashboard = async (signal: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
@@ -92,18 +97,23 @@ export function DashboardView({
       if (departmentId !== 'ALL') {
         params.set('departmentId', departmentId);
       }
-      const res = await apiRequest<DashboardData>(`/api/dashboard?${params.toString()}`);
+      const res = await apiRequest<DashboardData>(`/api/dashboard?${params.toString()}`, { signal });
+      if (signal.aborted) return;
       setData(res);
     } catch (err: any) {
+      if (signal.aborted) return;
+      setData(null);
       setError(err.message || 'Gagal memuat data dashboard.');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchDashboard();
-  }, [year, month, departmentId]);
+    const controller = new AbortController();
+    fetchDashboard(controller.signal);
+    return () => controller.abort();
+  }, [year, month, departmentId, dataRevision, reload]);
 
   const maxMonthlyTotal = Math.max(
     1,
@@ -117,7 +127,7 @@ export function DashboardView({
         <div>
           <h2 className="text-lg font-bold text-slate-900">Ringkasan Eksekutif & Statistik Surat</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Data real-time dari basis data PostgreSQL berdasarkan Tanggal Surat.
+            Filter mengikuti tanggal surat. Kartu kategori hanya menghitung surat terdaftar.
           </p>
         </div>
 
@@ -132,7 +142,7 @@ export function DashboardView({
             onChange={(e) => setYear(e.target.value)}
             className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
           >
-            {Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => (
+            {Array.from({ length: 5 }, (_, i) => officeYear() - 2 + i).map((y) => (
               <option key={y} value={String(y)}>Tahun {y}</option>
             ))}
             <option value="ALL">Semua Tahun</option>
@@ -173,7 +183,7 @@ export function DashboardView({
 
           <button
             type="button"
-            onClick={fetchDashboard}
+            onClick={() => setReload(n => n + 1)}
             className="p-1.5 text-slate-600 hover:text-slate-900 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 transition-colors cursor-pointer"
             title="Muat Ulang Statistik"
           >
@@ -214,7 +224,8 @@ export function DashboardView({
 
         <button
           type="button"
-          onClick={() => onNavigateCategory('OUTGOING')}
+          disabled={loading || !!error}
+          onClick={() => onNavigateCategory('OUTGOING', { year, month, departmentId: departmentId === 'ALL' ? '' : departmentId })}
           className="text-left bg-white border border-slate-200 hover:border-blue-600 rounded-xl p-4 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
@@ -229,7 +240,8 @@ export function DashboardView({
 
         <button
           type="button"
-          onClick={() => onNavigateCategory('INCOMING')}
+          disabled={loading || !!error}
+          onClick={() => onNavigateCategory('INCOMING', { year, month, departmentId: departmentId === 'ALL' ? '' : departmentId })}
           className="text-left bg-white border border-slate-200 hover:border-blue-600 rounded-xl p-4 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
@@ -244,7 +256,8 @@ export function DashboardView({
 
         <button
           type="button"
-          onClick={() => onNavigateCategory('INTERNAL')}
+          disabled={loading || !!error}
+          onClick={() => onNavigateCategory('INTERNAL', { year, month, departmentId: departmentId === 'ALL' ? '' : departmentId })}
           className="text-left bg-white border border-slate-200 hover:border-blue-600 rounded-xl p-4 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-2">
@@ -361,7 +374,7 @@ export function DashboardView({
               Distribusi Surat Berdasarkan Departemen
             </h3>
             <p className="text-xs text-slate-500 mb-3">
-              Rekapitulasi jumlah surat terdaftar per unit kerja
+              Semua status surat per unit kerja
             </p>
             <div className="space-y-2.5">
               {(data?.byDepartment || []).map((dept) => {
@@ -515,7 +528,7 @@ export function DashboardView({
         <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5">
           <div className="mb-4">
             <h3 className="text-sm font-bold text-slate-900">Aktivitas Pengguna Terbaru</h3>
-            <p className="text-xs text-slate-500">Jejak audit langsung dari aktivitas sistem</p>
+            <p className="text-xs text-slate-500">Aktivitas seluruh sistem tanpa filter surat</p>
           </div>
 
           <div className="space-y-3.5">
@@ -524,7 +537,7 @@ export function DashboardView({
                 <div className="flex items-center justify-between text-[11px] text-slate-500 mb-0.5">
                   <span className="font-semibold text-slate-800">{log.userName}</span>
                   <span className="font-mono tabular-nums">
-                    {new Date(log.createdAt).toLocaleTimeString('id-ID', {
+                    {new Date(log.createdAt).toLocaleTimeString('id-ID', { timeZone: officeTimeZone,
                       hour: '2-digit',
                       minute: '2-digit',
                     })}

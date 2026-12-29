@@ -10,7 +10,7 @@ export async function initStorage(): Promise<void> {
   try {
     bucket = new Storage().bucket(GCS_BUCKET);
   } catch (e) {
-    console.error('Failed to initialize GCS client:', e);
+    throw new Error('Gagal menghubungkan penyimpanan GCS.', { cause: e });
   }
 }
 
@@ -22,7 +22,7 @@ export function generateStoredName(originalName: string): string {
 }
 
 export async function saveFile(buffer: Buffer, storedName: string, mimeType: string): Promise<void> {
-  if (!bucket) return;
+  if (!bucket) throw new Error('Penyimpanan GCS belum tersedia.');
   await bucket.file(storedName).save(buffer, { metadata: { contentType: mimeType } });
 }
 
@@ -37,5 +37,7 @@ export async function removeFile(storedName: string, uploadsDir: string): Promis
     return;
   }
   const fp = path.join(uploadsDir, path.basename(storedName));
-  await fs.promises.unlink(fp).catch(() => {}); // ignore ENOENT
+  await fs.promises.unlink(fp).catch(err => {
+    if (err.code !== 'ENOENT') throw err;
+  });
 }

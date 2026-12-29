@@ -76,11 +76,13 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
     setLoading(true);
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
-      const idToken = await cred.user.getIdToken();
+      const idToken = 'google:' + cred.user.uid;
       setAuthToken(idToken, null);
       const meRes = await apiRequest<{ user: UserProfile }>('/api/auth/me');
       await onAuthenticated(meRes.user, idToken);
     } catch (err: any) {
+      setAuthToken(null);
+      await auth.signOut().catch(() => {});
       setError(err.message || 'Autentikasi Google dibatalkan atau belum berhasil.');
     } finally {
       setLoading(false);

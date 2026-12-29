@@ -1,5 +1,5 @@
 // Only public installation resources. Never intercept authenticated requests.
-const version = 'no-surat-public-v1';
+const version = 'no-surat-public-BUILD_ID';
 const files = ['/offline.html', '/icon-192.png', '/icon-512.png', '/icon-maskable.png', '/apple-touch-icon.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', event => {
@@ -32,4 +32,8 @@ self.addEventListener('fetch', event => {
       return await cache.match(request) || Response.error();
     }));
   }
+});
+
+self.addEventListener('message', event => {
+  if (event.data === 'ACTIVATE_UPDATE') event.waitUntil(self.skipWaiting());
 });

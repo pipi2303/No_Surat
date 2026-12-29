@@ -5,6 +5,8 @@ interface InstallEvent extends Event {
   prompt(): Promise<void>;
 }
 
+let waiting: ServiceWorker | null = null;
+const updateEvent = 'nosurat:update';
 let pending: InstallEvent | null = null;
 const changed = 'nosurat:installability';
 const standalone = window.matchMedia('(display-mode: standalone)');
@@ -22,6 +24,18 @@ if (import.meta.env.PROD && window.isSecureContext && 'serviceWorker' in navigat
     window.dispatchEvent(new Event(changed));
   });
   navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+    .then(reg => {
+      const inspect = () => {
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          waiting = reg.waiting;
+          window.dispatchEvent(new Event(updateEvent));
+        }
+      };
+      const watch = () => reg.installing?.addEventListener('statechange', inspect);
+      inspect();
+      watch();
+      reg.addEventListener('updatefound', watch);
+    })
     .catch(error => console.warn('Pendaftaran PWA gagal', error));
 }
 
@@ -79,4 +93,20 @@ export function ConnectionNotice() {
       Anda offline. Biarkan formulir terbuka dan tunggu koneksi kembali sebelum menyimpan.
     </div>
   ) : null;
+}
+
+export function UpdateNotice({ approve }: { approve: () => boolean }) {
+  const [worker, setWorker] = useState(waiting);
+  useEffect(() => {
+    const update = () => setWorker(waiting);
+    window.addEventListener(updateEvent, update);
+    return () => window.removeEventListener(updateEvent, update);
+  }, []);
+  if (!worker) return null;
+  return <button type="button" className="no-print bg-blue-800 text-white text-xs p-3" onClick={() => {
+    if (!navigator.onLine || !approve()) return;
+    if (worker.state === 'activated') return window.location.reload();
+    navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
+    worker.postMessage('ACTIVATE_UPDATE');
+  }}>Versi baru tersedia · Perbarui dan muat ulang</button>;
 }

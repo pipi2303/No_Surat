@@ -1,3 +1,4 @@
+import { officeTimeZone } from '../lib/letterDates.ts';
 import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
 import {
@@ -278,7 +279,7 @@ export function AuditAndSystemView({
                     }`}
                   >
                     <td className="py-3 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                      {new Date(log.createdAt).toLocaleString('id-ID')}
+                      {new Date(log.createdAt).toLocaleString('id-ID', { timeZone: officeTimeZone })}
                     </td>
                     <td className="py-3 px-4 whitespace-nowrap">
                       <div className="font-semibold text-slate-900">{log.userName}</div>

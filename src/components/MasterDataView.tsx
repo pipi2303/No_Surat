@@ -1,3 +1,4 @@
+import { officeTimeZone, officeDate, officeYear } from '../lib/letterDates.ts';
 import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useState } from 'react';
 import {
@@ -97,7 +98,7 @@ export function MasterDataView({
   const [ruleReset, setRuleReset] = useState<'YEARLY' | 'MONTHLY' | 'NEVER'>('YEARLY');
   const [ruleDigits, setRuleDigits] = useState(3);
   const [ruleSeparator, setRuleSeparator] = useState('/');
-  const [ruleEffective, setRuleEffective] = useState('2026-01-01');
+  const [ruleEffective, setRuleEffective] = useState(() => officeDate());
   const [ruleActive, setRuleActive] = useState(true);
 
   // Company Identity State
@@ -112,6 +113,8 @@ export function MasterDataView({
   const [compNpwp, setCompNpwp] = useState(companySettings?.npwpOrRegNumber || '');
 
   // Live Rule Simulation
+  const month = officeDate().slice(5, 7);
+  const romanMonth = 'I II III IV V VI VII VIII IX X XI XII'.split(' ')[Number(month) - 1];
   const simulatedExample = ruleTemplate
     .replace(/\//g, ruleSeparator || '/')
     .replace(/\{SEQ\}/g, '1'.padStart(ruleDigits || 3, '0'))
@@ -119,9 +122,9 @@ export function MasterDataView({
     .replace(/\{DEPT\}/g, 'HRD')
     .replace(/\{TYPE\}/g, 'SK')
     .replace(/\{CLASS\}/g, 'RAHASIA')
-    .replace(/\{ROMAN_MONTH\}/g, 'X')
-    .replace(/\{MONTH\}/g, '10')
-    .replace(/\{YEAR\}/g, '2026');
+    .replace(/\{ROMAN_MONTH\}/g, romanMonth)
+    .replace(/\{MONTH\}/g, month)
+    .replace(/\{YEAR\}/g, String(officeYear()));
 
   const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,6 +265,8 @@ export function MasterDataView({
       }
       setEditingRuleId(null);
       setRuleName('');
+      setRuleEffective(officeDate());
+      setRuleActive(true);
       onRefreshMaster(
         'Aturan penomoran berhasil disimpan. Nomor surat historis yang sudah diterbitkan tetap terjaga.'
       );
@@ -935,6 +940,17 @@ export function MasterDataView({
                   </div>
                 </div>
 
+                <label className="block text-xs font-semibold">
+                  Berlaku mulai (tanggal surat)
+                  <input type="date" required value={ruleEffective} onChange={e => setRuleEffective(e.target.value)}
+                    className="mt-1 block w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                </label>
+                <p className="text-xs text-slate-600">Aturan terbaru menggantikan aturan sebelumnya untuk kategori yang sama. Buat aturan baru untuk menjaga riwayat.</p>
+                <label className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={ruleActive} onChange={e => setRuleActive(e.target.checked)} />
+                  Aturan aktif
+                </label>
+
                 <div className="flex items-center gap-2 pt-2">
                   <button
                     type="submit"
@@ -950,6 +966,8 @@ export function MasterDataView({
                         if (!replaceForm()) return;
                         setEditingRuleId(null);
                         setRuleName('');
+                        setRuleEffective(officeDate());
+                        setRuleActive(true);
                       }}
                       className="py-2.5 px-3 bg-slate-100 text-slate-700 text-xs rounded-lg cursor-pointer"
                     >
@@ -986,7 +1004,7 @@ export function MasterDataView({
                         <td className="py-3 px-4">
                           <div className="font-semibold text-slate-900">{r.name}</div>
                           <div className="text-[11px] text-slate-500">
-                            Kategori: <span className="font-mono">{r.category}</span> · Digit:{' '}
+                            Berlaku {r.effectiveDate} · Kategori: <span className="font-mono">{r.category}</span> · Digit:{' '}
                             {r.digitPadding}
                           </div>
                         </td>
@@ -1059,7 +1077,7 @@ export function MasterDataView({
                           #{String(c.lastSequence).padStart(3, '0')}
                         </td>
                         <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500">
-                          {new Date(c.updatedAt).toLocaleString('id-ID')}
+                          {new Date(c.updatedAt).toLocaleString('id-ID', { timeZone: officeTimeZone })}
                         </td>
                       </tr>
                     ))}

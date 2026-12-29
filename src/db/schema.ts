@@ -147,6 +147,12 @@ export const letters = pgTable('letters', {
 });
 
 // 11. Letter Attachments table
+export const letterRequests = pgTable('letter_requests', {
+  requestId: text('request_id').primaryKey(),
+  fingerprint: text('fingerprint').notNull(),
+  letterId: integer('letter_id').notNull().references(() => letters.id),
+});
+
 export const letterAttachments = pgTable('letter_attachments', {
   id: serial('id').primaryKey(),
   letterId: integer('letter_id').notNull(),

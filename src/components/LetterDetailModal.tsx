@@ -1,3 +1,4 @@
+import { officeTimeZone } from '../lib/letterDates.ts';
 import { useBeforeUnload } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
 import {
@@ -18,7 +19,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { apiRequest, getAuthToken } from '../lib/api.ts';
+import { apiRequest, authHeaders } from '../lib/api.ts';
 import {
   CompanySettings,
   Department,
@@ -29,9 +30,8 @@ import {
 } from '../types.ts';
 
 async function fetchAttachment(id: number, signal?: AbortSignal) {
-  const token = getAuthToken();
   const res = await fetch(`/api/attachments/${id}/download`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: await authHeaders(),
     signal,
   });
   if (!res.ok) throw new Error('Gagal mengambil lampiran. Periksa akses Anda.');
@@ -409,7 +409,7 @@ export function LetterDetailModal({
                   <p className="text-[11px] font-mono text-red-600">
                     Dibatalkan oleh: {letter.cancelledBy} · Waktu:{' '}
                     {letter.cancelledAt
-                      ? new Date(letter.cancelledAt).toLocaleString('id-ID')
+                      ? new Date(letter.cancelledAt).toLocaleString('id-ID', { timeZone: officeTimeZone })
                       : '-'}
                   </p>
                 </div>
@@ -890,7 +890,7 @@ export function LetterDetailModal({
                           {h.userName} ({h.userRole}) · {h.action}
                         </span>
                         <span className="font-mono">
-                          {new Date(h.createdAt).toLocaleString('id-ID')}
+                          {new Date(h.createdAt).toLocaleString('id-ID', { timeZone: officeTimeZone })}
                         </span>
                       </div>
                       <div className="text-slate-700 mt-1">{h.description}</div>

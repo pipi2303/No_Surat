@@ -1,17 +1,16 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { pool } from '../db/index.ts';
+import { sql } from 'drizzle-orm';
+import { db, pool } from '../db/index.ts';
 
 function digest(token: string) {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export async function issueSession(uid: string) {
+export async function issueSession(uid: string, tx: Pick<typeof db, 'execute'>) {
   const token = 'session_' + randomBytes(32).toString('hex');
-  await pool.query('DELETE FROM login_sessions WHERE expires_at <= now()');
-  await pool.query(
-    "INSERT INTO login_sessions(token_hash, uid, expires_at) VALUES ($1, $2, now() + interval '8 hours')",
-    [digest(token), uid]
-  );
+  await tx.execute(sql`DELETE FROM login_sessions WHERE expires_at <= now()`);
+  await tx.execute(sql`INSERT INTO login_sessions(token_hash, uid, expires_at)
+    VALUES (${digest(token)}, ${uid}, now() + interval '8 hours')`);
   return token;
 }
 

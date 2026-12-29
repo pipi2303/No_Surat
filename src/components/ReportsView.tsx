@@ -1,3 +1,5 @@
+import { categories, groupLetters, toCSV } from '../lib/reportRows.ts';
+import { officeYear } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
@@ -31,6 +33,16 @@ type ReportTab =
   | 'MONTHLY_RECAP'
   | 'USER_ACTIVITY';
 
+const tabs = [
+  { id: 'BY_PERIOD', label: '1. Daftar per Periode' },
+  { id: 'BY_DEPARTMENT', label: '2. Rekap per Departemen' },
+  { id: 'BY_TYPE', label: '3. Rekap per Jenis Surat' },
+  { id: 'BY_CATEGORY', label: '4. Masuk, Keluar & Internal' },
+  { id: 'CANCELLED_ONLY', label: '5. Surat Dibatalkan' },
+  { id: 'MONTHLY_RECAP', label: '6. Rekap Bulanan & Tahunan' },
+  { id: 'USER_ACTIVITY', label: '7. Aktivitas Registrasi Pengguna' },
+];
+
 export function ReportsView({
   dataRevision,
   departments,
@@ -39,10 +51,11 @@ export function ReportsView({
   onSelectLetter,
 }: ReportsViewProps) {
   const [reportTab, setReportTab] = useState<ReportTab>('BY_PERIOD');
+  const [annual, setAnnual] = useState(false);
   const [category, setCategory] = useState('ALL');
   const [departmentId, setDepartmentId] = useState('');
   const [letterTypeId, setLetterTypeId] = useState('');
-  const [year, setYear] = useState(String(new Date().getFullYear()));
+  const [year, setYear] = useState(String(officeYear()));
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
@@ -61,6 +74,13 @@ export function ReportsView({
 
   const [error, setError] = useState('');
   const loadReports = async (signal: AbortSignal) => {
+    if (dateFrom && dateTo && dateFrom > dateTo) {
+      setLetters([]);
+      setUserActivity([]);
+      setLoading(false);
+      setError('Tanggal awal harus sebelum atau sama dengan tanggal akhir.');
+      return;
+    }
     setError('');
     setLoading(true);
     try {
@@ -100,7 +120,15 @@ export function ReportsView({
     return () => controller.abort();
   }, [dataRevision, reportTab, category, departmentId, letterTypeId, year, dateFrom, dateTo]);
 
-  const buildExportRows = () =>
+  const summary = React.useMemo(() => {
+    if (reportTab === 'BY_PERIOD' || reportTab === 'CANCELLED_ONLY') return null;
+    if (reportTab === 'USER_ACTIVITY') return userActivity.map(u => ({
+      Pencatat: u.userName, Terdaftar: u.registered, Draft: u.draft, Dibatalkan: u.cancelled, Total: u.total,
+    }));
+    return groupLetters(reportTab, letters, annual);
+  }, [letters, reportTab, userActivity, annual]);
+
+  const buildExportRows = () => summary ??
     letters.map((l, idx) => ({
       No: idx + 1,
       'ID Registrasi': l.letterCode,
@@ -131,23 +159,15 @@ export function ReportsView({
       'Alasan Pembatalan': l.cancellationReason || '-',
     }));
 
+  const exportName = reportTab === 'MONTHLY_RECAP' && annual ? 'yearly_recap' : reportTab.toLowerCase();
   const handleExportCSV = () => {
     const rows = buildExportRows();
     if (rows.length === 0) return;
-    const headers = Object.keys(rows[0]);
-    const csvLines = [
-      headers.join(','),
-      ...rows.map((r) =>
-        headers
-          .map((h) => `"${String((r as any)[h] ?? '').replace(/"/g, '""')}"`)
-          .join(',')
-      ),
-    ];
-    const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([toCSV(rows)], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `laporan-surat-${reportTab.toLowerCase()}-${year}.csv`;
+    a.download = `laporan-surat-${exportName}-${year}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -159,7 +179,7 @@ export function ReportsView({
     const worksheet = XLSX.utils.json_to_sheet(rows);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Laporan Surat');
-    XLSX.writeFile(workbook, `laporan-surat-${reportTab.toLowerCase()}-${year}.xlsx`);
+    XLSX.writeFile(workbook, `laporan-surat-${exportName}-${year}.xlsx`);
   };
 
   return (
@@ -180,7 +200,7 @@ export function ReportsView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={loading || !!error}
+            disabled={loading || !!error || !letters.length}
             onClick={handleExportCSV}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer"
           >
@@ -190,7 +210,7 @@ export function ReportsView({
 
           <button
             type="button"
-            disabled={loading || !!error}
+            disabled={loading || !!error || !letters.length}
             onClick={handleExportXLSX}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
           >
@@ -200,7 +220,7 @@ export function ReportsView({
 
           <button
             type="button"
-            disabled={loading || !!error}
+            disabled={loading || !!error || !letters.length}
             onClick={() => window.print()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
           >
@@ -213,15 +233,7 @@ export function ReportsView({
       {/* 7 Report Type Selector & Filter Controls */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-4 no-print">
         <div className="flex flex-wrap gap-1.5 p-1 bg-slate-100 rounded-lg">
-          {[
-            { id: 'BY_PERIOD', label: '1. Daftar per Periode' },
-            { id: 'BY_DEPARTMENT', label: '2. Rekap per Departemen' },
-            { id: 'BY_TYPE', label: '3. Rekap per Jenis Surat' },
-            { id: 'BY_CATEGORY', label: '4. Masuk, Keluar & Internal' },
-            { id: 'CANCELLED_ONLY', label: '5. Surat Dibatalkan' },
-            { id: 'MONTHLY_RECAP', label: '6. Rekap Bulanan & Tahunan' },
-            { id: 'USER_ACTIVITY', label: '7. Aktivitas Registrasi Pengguna' },
-          ].map((t) => (
+          {tabs.map((t) => (
             <button
               key={t.id}
               type="button"
@@ -237,7 +249,16 @@ export function ReportsView({
           ))}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+          {reportTab === 'MONTHLY_RECAP' && (
+            <label className="text-[11px] font-medium text-slate-500">Kelompokkan berdasarkan
+              <select className="block w-full mt-1 p-2 text-xs bg-slate-50 border rounded-lg"
+                value={annual ? 'year' : 'month'} onChange={e => setAnnual(e.target.value === 'year')}>
+                <option value="month">Bulan</option>
+                <option value="year">Tahun</option>
+              </select>
+            </label>
+          )}
           <div>
             <label className="block text-[11px] font-medium text-slate-500 mb-1">
               Kategori Surat
@@ -270,6 +291,13 @@ export function ReportsView({
             </select>
           </div>
 
+          <label className="block text-[11px] font-medium text-slate-500">Jenis Surat
+            <select value={letterTypeId} onChange={e => setLetterTypeId(e.target.value)}
+              className="block w-full mt-1 p-2 text-xs bg-slate-50 border rounded-lg">
+              <option value="">Semua Jenis</option>
+              {letterTypes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
           <div>
             <label className="block text-[11px] font-medium text-slate-500 mb-1">Tahun Surat</label>
             <select
@@ -277,7 +305,7 @@ export function ReportsView({
               onChange={(e) => setYear(e.target.value)}
               className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
             >
-              {Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 2 + i).map((y) => (
+              {Array.from({ length: 5 }, (_, i) => officeYear() - 2 + i).map((y) => (
                 <option key={y} value={String(y)}>{y}</option>
               ))}
               <option value="ALL">Semua Tahun</option>
@@ -325,195 +353,29 @@ export function ReportsView({
               LAPORAN RESMI ADMINISTRASI SURAT KANTOR
             </div>
             <div className="text-[11px] font-mono text-slate-500">
-              Periode Tahun: {year} · Total Rekaman: {letters.length} surat
+              <strong>{tabs.find(t => t.id === reportTab)?.label}</strong><br />
+              {[year === 'ALL' ? 'Semua Tahun' : year, dateFrom && 'Mulai ' + dateFrom, dateTo && 'Hingga ' + dateTo,
+                categories[category as keyof typeof categories], departments.find(d => String(d.id) === departmentId)?.name,
+                letterTypes.find(t => String(t.id) === letterTypeId)?.name].filter(Boolean).join(' · ')}
+              {!loading && <> · {letters.length} surat</>}
             </div>
           </div>
         </div>
 
-        {/* Special Summary Views for Department / Type / Monthly / User Activity */}
-        {reportTab === 'BY_DEPARTMENT' && (
+        {!loading && !error && !letters.length && <p>Tidak ada surat untuk filter ini.</p>}
+        {!loading && !!summary?.length && (
           <div className="overflow-x-auto">
-            <h4 className="text-xs font-bold text-slate-900 mb-3">
-              Rekapitulasi Volume Surat Berdasarkan Departemen
-            </h4>
-            <table className="w-full text-left border-collapse border border-slate-200 text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700">
-                  <th className="py-2.5 px-4">Kode</th>
-                  <th className="py-2.5 px-4">Nama Departemen</th>
-                  <th className="py-2.5 px-4 text-right">Surat Keluar</th>
-                  <th className="py-2.5 px-4 text-right">Surat Masuk</th>
-                  <th className="py-2.5 px-4 text-right">Surat Internal</th>
-                  <th className="py-2.5 px-4 text-right">Dibatalkan</th>
-                  <th className="py-2.5 px-4 text-right">Total Surat</th>
+            <table className="w-full text-xs text-left">
+              <thead><tr>{Object.keys(summary[0]).map(key => <th className="p-3 bg-slate-50" key={key}>{key}</th>)}</tr></thead>
+              <tbody>{summary.map((row, index) => (
+                <tr key={index} className="border-b border-slate-200">
+                  {Object.entries(row).map(([key, value]) => <td className="p-3" key={key}>{value}</td>)}
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {departments.map((d) => {
-                  const deptItems = letters.filter((l) => l.departmentId === d.id);
-                  return (
-                    <tr key={d.id}>
-                      <td className="py-2.5 px-4 font-mono font-bold text-blue-700">{d.code}</td>
-                      <td className="py-2.5 px-4 font-medium text-slate-900">{d.name}</td>
-                      <td className="py-2.5 px-4 text-right font-mono">
-                        {deptItems.filter((i) => i.category === 'OUTGOING').length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono">
-                        {deptItems.filter((i) => i.category === 'INCOMING').length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono">
-                        {deptItems.filter((i) => i.category === 'INTERNAL').length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono text-red-600">
-                        {deptItems.filter((i) => i.status === 'CANCELLED').length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-900">
-                        {deptItems.length}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+              ))}</tbody>
             </table>
           </div>
         )}
-
-        {reportTab === 'BY_TYPE' && (
-          <div className="overflow-x-auto">
-            <h4 className="text-xs font-bold text-slate-900 mb-3">
-              Rekapitulasi Volume Berdasarkan Jenis Surat
-            </h4>
-            <table className="w-full text-left border-collapse border border-slate-200 text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700">
-                  <th className="py-2.5 px-4">Kode Jenis</th>
-                  <th className="py-2.5 px-4">Nama Jenis Surat</th>
-                  <th className="py-2.5 px-4 text-right">Terdaftar</th>
-                  <th className="py-2.5 px-4 text-right">Draft</th>
-                  <th className="py-2.5 px-4 text-right">Dibatalkan</th>
-                  <th className="py-2.5 px-4 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {letterTypes.map((t) => {
-                  const typeItems = letters.filter((l) => l.letterTypeId === t.id);
-                  return (
-                    <tr key={t.id}>
-                      <td className="py-2.5 px-4 font-mono font-bold text-blue-700">{t.code}</td>
-                      <td className="py-2.5 px-4 font-medium text-slate-900">{t.name}</td>
-                      <td className="py-2.5 px-4 text-right font-mono">
-                        {typeItems.filter((i) => i.status === 'REGISTERED').length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono">
-                        {typeItems.filter((i) => i.status === 'DRAFT').length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono text-red-600">
-                        {typeItems.filter((i) => i.status === 'CANCELLED').length}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold">
-                        {typeItems.length}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {reportTab === 'MONTHLY_RECAP' && (
-          <div className="overflow-x-auto">
-            <h4 className="text-xs font-bold text-slate-900 mb-3">
-              Rekapitulasi Surat per Bulan ({year})
-            </h4>
-            <table className="w-full text-left border-collapse border border-slate-200 text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700">
-                  <th className="py-2.5 px-4">Bulan</th>
-                  <th className="py-2.5 px-4 text-right">Surat Keluar</th>
-                  <th className="py-2.5 px-4 text-right">Surat Masuk</th>
-                  <th className="py-2.5 px-4 text-right">Surat Internal</th>
-                  <th className="py-2.5 px-4 text-right">Dibatalkan</th>
-                  <th className="py-2.5 px-4 text-right">Total Bulan Ini</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {[
-                  '01 - Januari',
-                  '02 - Februari',
-                  '03 - Maret',
-                  '04 - April',
-                  '05 - Mei',
-                  '06 - Juni',
-                  '07 - Juli',
-                  '08 - Agustus',
-                  '09 - September',
-                  '10 - Oktober',
-                  '11 - November',
-                  '12 - Desember',
-                ].map((mLabel, idx) => {
-                  const mNum = String(idx + 1).padStart(2, '0');
-                  const mItems = letters.filter((l) => l.letterDate.slice(5, 7) === mNum);
-                  return (
-                    <tr key={mNum}>
-                      <td className="py-2 px-4 font-medium text-slate-900">{mLabel}</td>
-                      <td className="py-2 px-4 text-right font-mono">
-                        {mItems.filter((i) => i.category === 'OUTGOING').length}
-                      </td>
-                      <td className="py-2 px-4 text-right font-mono">
-                        {mItems.filter((i) => i.category === 'INCOMING').length}
-                      </td>
-                      <td className="py-2 px-4 text-right font-mono">
-                        {mItems.filter((i) => i.category === 'INTERNAL').length}
-                      </td>
-                      <td className="py-2 px-4 text-right font-mono text-red-600">
-                        {mItems.filter((i) => i.status === 'CANCELLED').length}
-                      </td>
-                      <td className="py-2 px-4 text-right font-mono font-bold text-slate-900">
-                        {mItems.length}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {reportTab === 'USER_ACTIVITY' && (
-          <div className="overflow-x-auto">
-            <h4 className="text-xs font-bold text-slate-900 mb-3">
-              Laporan Aktivitas Registrasi Pengguna
-            </h4>
-            <table className="w-full text-left border-collapse border border-slate-200 text-xs">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-700">
-                  <th className="py-2.5 px-4">Nama Petugas / Pengguna</th>
-                  <th className="py-2.5 px-4 text-right">Surat Terdaftar</th>
-                  <th className="py-2.5 px-4 text-right">Draft Dibuat</th>
-                  <th className="py-2.5 px-4 text-right">Surat Dibatalkan</th>
-                  <th className="py-2.5 px-4 text-right">Total Kontribusi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {userActivity.map((u) => (
-                  <tr key={u.userUid}>
-                    <td className="py-2.5 px-4 font-semibold text-slate-900">{u.userName}</td>
-                    <td className="py-2.5 px-4 text-right font-mono text-emerald-700 font-semibold">
-                      {u.registered}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono">{u.draft}</td>
-                    <td className="py-2.5 px-4 text-right font-mono text-red-600">{u.cancelled}</td>
-                    <td className="py-2.5 px-4 text-right font-mono font-bold">{u.total}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Detailed Register Ledger Table */}
-        <div className="overflow-x-auto">
+        <div className={summary ? 'overflow-x-auto no-print' : 'overflow-x-auto'}>
           <h4 className="text-xs font-bold text-slate-900 mb-3">
             Daftar Buku Agenda Surat ({letters.length} Rekaman)
           </h4>

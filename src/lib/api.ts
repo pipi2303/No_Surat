@@ -1,9 +1,25 @@
 // In-memory token store (never stored in localStorage per security guidelines)
-let memoryAuthToken: string | null = null;
+import { auth } from './firebase.ts';
+
+const sessionKey = 'surat.session';
+let memoryAuthToken: string | null = sessionStorage.getItem(sessionKey);
+
+export async function authHeaders(): Promise<Record<string, string>> {
+  const token = memoryAuthToken;
+  if (!token) return {};
+  if (token.startsWith('cookie_')) return { 'X-Surat-Session': token };
+  if (token.startsWith('session_')) return { Authorization: 'Bearer ' + token };
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (!user || token !== 'google:' + user.uid) throw new Error('Silakan masuk kembali dengan Google.');
+  return { Authorization: 'Bearer ' + await user.getIdToken() };
+}
 let activeDemoUidOverride: string | null = null;
 
 export function setAuthToken(token: string | null, demoUid?: string | null) {
   memoryAuthToken = token;
+  if (token?.startsWith('cookie_') || token?.startsWith('google:')) sessionStorage.setItem(sessionKey, token);
+  else sessionStorage.removeItem(sessionKey);
   if (demoUid !== undefined) {
     activeDemoUidOverride = demoUid;
   }
@@ -25,8 +41,11 @@ export async function apiRequest<T = any>(
     headers['Content-Type'] = 'application/json';
   }
 
-  if (memoryAuthToken) {
-    headers['Authorization'] = `Bearer ${memoryAuthToken}`;
+  if (url === '/api/auth/login' || url === '/api/auth/switch-demo') {
+    headers['X-Surat-Client'] = 'browser';
+  }
+  if (url !== '/api/auth/login') {
+    Object.assign(headers, await authHeaders());
   }
   if (activeDemoUidOverride) {
     headers['x-demo-uid'] = activeDemoUidOverride;

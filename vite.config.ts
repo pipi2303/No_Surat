@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from 'node:fs';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -5,7 +6,14 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), {
+      name: 'version-service-worker',
+      apply: 'build' as const,
+      writeBundle(options) {
+        const file = path.resolve(options.dir!, 'sw.js');
+        writeFileSync(file, readFileSync(file, 'utf8').replace('BUILD_ID', Date.now().toString(36)));
+      },
+    }],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname || process.cwd(), '.'),
