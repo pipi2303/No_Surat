@@ -1,3 +1,4 @@
+import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -25,7 +26,7 @@ interface LetterFormViewProps {
   classifications: LetterClassification[];
   numberingRules: NumberingRule[];
   userDepartmentId: number | null;
-  onSuccess: (createdLetter: LetterRecord, message: string) => void;
+  onSuccess: (createdLetter: LetterRecord, message: string, warning?: boolean) => void;
   onCancel: () => void;
 }
 
@@ -79,9 +80,16 @@ export function LetterFormView({
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
 
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const guard = useFormGuard(submitting);
   const [error, setError] = useState<string | null>(null);
+
+  const errorBox = React.useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorBox.current?.scrollIntoView({ block: 'center' });
+  }, [error]);
 
   // Sync valid letterTypeId when category changes
   useEffect(() => {
@@ -102,6 +110,9 @@ export function LetterFormView({
   useEffect(() => {
     let active = true;
     const loadPreview = async () => {
+      setPreview(null);
+      setPreviewError('');
+      setPreviewLoading(false);
       if (!departmentId || !letterTypeId || !classificationId || !letterDate) return;
       setPreviewLoading(true);
       try {
@@ -117,8 +128,8 @@ export function LetterFormView({
           }),
         });
         if (active) setPreview(res);
-      } catch {
-        // Ignore transient preview error
+      } catch (err) {
+        if (active) setPreviewError(err instanceof Error ? err.message : 'Pratinjau tidak tersedia.');
       } finally {
         if (active) setPreviewLoading(false);
       }
@@ -176,10 +187,15 @@ export function LetterFormView({
       if (attachmentFile) {
         const formData = new FormData();
         formData.append('file', attachmentFile);
-        await apiRequest(`/api/letters/${created.id}/attachments`, {
-          method: 'POST',
-          body: formData,
-        });
+        try {
+          await apiRequest(`/api/letters/${created.id}/attachments`, {
+            method: 'POST',
+            body: formData,
+          });
+        } catch {
+          onSuccess(created, `Surat ${created.officialNumber || created.letterCode} sudah tersimpan. Lampiran gagal diunggah. Ulangi unggahan di detail surat.`, true);
+          return;
+        }
       }
 
       onSuccess(
@@ -196,7 +212,7 @@ export function LetterFormView({
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
+    <div inert={submitting} onChangeCapture={guard.mark} className="max-w-5xl mx-auto space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
@@ -224,9 +240,10 @@ export function LetterFormView({
               <Hash className="w-4 h-4" />
               <span>PRATINJAU NOMOR SURAT RESMI (ESTIMASI SEBELUM ALOKASI)</span>
             </div>
-            <div className="text-2xl sm:text-3xl font-mono tabular-nums font-bold tracking-tight text-white">
+            <div className="break-all text-2xl sm:text-3xl font-mono tabular-nums font-bold tracking-tight text-white">
               {previewLoading ? 'Menghitung...' : preview?.previewNumber || '—'}
             </div>
+            {previewError && <p role="alert" className="text-xs text-amber-300">{previewError}</p>}
             <p className="text-xs text-slate-400 mt-1.5">
               Acuan Periode Bulan & Tahun menggunakan{' '}
               <span className="text-white font-semibold">Tanggal Surat ({letterDate})</span> ·
@@ -266,7 +283,7 @@ export function LetterFormView({
       </div>
 
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-xs text-red-700 font-medium">
+        <div ref={errorBox} role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-xs text-red-700 font-medium">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
@@ -300,7 +317,10 @@ export function LetterFormView({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setCategory(tab.id as LetterCategory)}
+                onClick={() => {
+                  if (category !== tab.id) guard.mark();
+                  setCategory(tab.id as LetterCategory);
+                }}
                 className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer ${
                   category === tab.id
                     ? 'border-blue-700 bg-blue-50/50 text-slate-900'
@@ -569,7 +589,7 @@ export function LetterFormView({
         </div>
 
         {/* Form Actions: Save as Draft OR Direct Registration */}
-        <div className="pt-5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="pt-5 border-t border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <Info className="w-4 h-4 text-blue-700 shrink-0" />
             <span>
@@ -578,12 +598,12 @@ export function LetterFormView({
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-col sm:flex-row gap-3">
             <button
               type="button"
               disabled={submitting}
               onClick={() => handleSubmit('DRAFT')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer sm:whitespace-nowrap"
             >
               <Save className="w-4 h-4" />
               <span>Simpan sebagai Draft</span>
@@ -593,7 +613,7 @@ export function LetterFormView({
               type="button"
               disabled={submitting}
               onClick={() => handleSubmit('REGISTER')}
-              className="flex items-center gap-2 px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer sm:whitespace-nowrap"
             >
               <FileCheck2 className="w-4 h-4" />
               <span>

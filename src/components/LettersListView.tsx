@@ -25,7 +25,7 @@ import {
 interface LettersListViewProps {
   fixedCategory?: LetterCategory | 'ALL';
   externalSearchQuery?: string;
-  externalSearchTrigger?: number;
+  dataRevision: number;
   departments: Department[];
   letterTypes: LetterType[];
   classifications: LetterClassification[];
@@ -57,7 +57,7 @@ const CATEGORY_TITLES: Record<string, { title: string; subtitle: string }> = {
 export function LettersListView({
   fixedCategory = 'ALL',
   externalSearchQuery = '',
-  externalSearchTrigger = 0,
+  dataRevision,
   departments,
   letterTypes,
   classifications,
@@ -85,23 +85,18 @@ export function LettersListView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setCategory(fixedCategory);
+  const [activeSearch, setActiveSearch] = useState(externalSearchQuery);
+  const [reload, setReload] = useState(0);
+  const applySearch = () => {
     setPage(1);
-  }, [fixedCategory]);
+    setActiveSearch(search.trim());
+    setReload(c => c + 1);
+  };
 
-  useEffect(() => {
-    if (externalSearchTrigger > 0) {
-      setSearch(externalSearchQuery);
-      setPage(1);
-    }
-  }, [externalSearchQuery, externalSearchTrigger]);
-
-  const fetchLetters = async (overrideSearch?: string) => {
+  const fetchLetters = async (signal: AbortSignal) => {
     setLoading(true);
     setError(null);
     try {
-      const activeSearch = overrideSearch !== undefined ? overrideSearch : search;
       const params = new URLSearchParams();
       if (activeSearch.trim()) params.set('search', activeSearch.trim());
       if (category && category !== 'ALL') params.set('category', category);
@@ -114,6 +109,8 @@ export function LettersListView({
       if (dateTo) params.set('dateTo', dateTo);
       params.set('page', String(page));
       params.set('limit', String(limit));
+      params.set('sortField', sortField);
+      params.set('sortDir', sortDir);
 
       const res = await apiRequest<{
         items: LetterRecord[];
@@ -121,20 +118,29 @@ export function LettersListView({
         page: number;
         limit: number;
         totalPages: number;
-      }>(`/api/letters?${params.toString()}`);
+      }>(`/api/letters?${params.toString()}`, { signal });
+      if (signal.aborted) return;
+      if (page > res.totalPages) {
+        setPage(res.totalPages);
+        return;
+      }
 
       setItems(res.items);
       setTotal(res.total);
       setTotalPages(res.totalPages);
     } catch (err: any) {
+      if (signal.aborted) return;
+      setItems([]);
       setError(err.message || 'Gagal memuat daftar surat.');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchLetters(externalSearchTrigger > 0 ? externalSearchQuery : undefined);
+    const controller = new AbortController();
+    fetchLetters(controller.signal);
+    return () => controller.abort();
   }, [
     category,
     departmentId,
@@ -146,7 +152,7 @@ export function LettersListView({
     dateTo,
     page,
     limit,
-    externalSearchTrigger,
+    activeSearch, sortField, sortDir, dataRevision, reload,
   ]);
 
   const handleResetFilters = () => {
@@ -160,10 +166,14 @@ export function LettersListView({
     setDateFrom('');
     setDateTo('');
     setPage(1);
-    setTimeout(() => fetchLetters(), 0);
+    setActiveSearch('');
+    setSortField('letterDate');
+    setSortDir('desc');
+    setReload(c => c + 1);
   };
 
   const toggleSort = (field: 'letterDate' | 'officialNumber' | 'subject') => {
+    setPage(1);
     if (sortField === field) {
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -171,14 +181,6 @@ export function LettersListView({
       setSortDir('asc');
     }
   };
-
-  const sortedItems = [...items].sort((a, b) => {
-    const valA = (a[sortField] || '').toString().toLowerCase();
-    const valB = (b[sortField] || '').toString().toLowerCase();
-    if (valA < valB) return sortDir === 'asc' ? -1 : 1;
-    if (valA > valB) return sortDir === 'asc' ? 1 : -1;
-    return 0;
-  });
 
   const headerMeta = CATEGORY_TITLES[fixedCategory] || CATEGORY_TITLES.ALL;
   const canCreate = userRole !== 'AUDITOR';
@@ -224,10 +226,7 @@ export function LettersListView({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  setPage(1);
-                  fetchLetters();
-                }
+                if (e.key === 'Enter') applySearch();
               }}
               placeholder="Cari nomor surat, perihal, pengirim, penerima, tujuan..."
               className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -273,10 +272,7 @@ export function LettersListView({
           <div className="md:col-span-3 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                setPage(1);
-                fetchLetters();
-              }}
+              onClick={applySearch}
               className="flex-1 py-2 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
             >
               Terapkan Pencarian
@@ -404,7 +400,7 @@ export function LettersListView({
       </div>
 
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+        <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
           {error}
         </div>
       )}
@@ -415,36 +411,36 @@ export function LettersListView({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                <th className="py-3 px-4">
+                <th aria-sort={sortField === 'officialNumber' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} className="py-3 px-4">
                   <button
                     type="button"
                     onClick={() => toggleSort('officialNumber')}
                     className="flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
                     <span>Nomor Surat Resmi</span>
-                    <ArrowUpDown className="w-3 h-3" />
+                    {sortField === 'officialNumber' ? <span aria-hidden="true">{sortDir === 'asc' ? '↑' : '↓'}</span> : <ArrowUpDown className="w-3 h-3" />}
                   </button>
                 </th>
-                <th className="py-3 px-4">
+                <th aria-sort={sortField === 'subject' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} className="py-3 px-4">
                   <button
                     type="button"
                     onClick={() => toggleSort('subject')}
                     className="flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
                     <span>Perihal & Ringkasan</span>
-                    <ArrowUpDown className="w-3 h-3" />
+                    {sortField === 'subject' ? <span aria-hidden="true">{sortDir === 'asc' ? '↑' : '↓'}</span> : <ArrowUpDown className="w-3 h-3" />}
                   </button>
                 </th>
                 <th className="py-3 px-4">Departemen · Jenis · Klasifikasi</th>
                 <th className="py-3 px-4">Pengirim → Penerima</th>
-                <th className="py-3 px-4">
+                <th aria-sort={sortField === 'letterDate' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} className="py-3 px-4">
                   <button
                     type="button"
                     onClick={() => toggleSort('letterDate')}
                     className="flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
                     <span>Tgl Surat</span>
-                    <ArrowUpDown className="w-3 h-3" />
+                    {sortField === 'letterDate' ? <span aria-hidden="true">{sortDir === 'asc' ? '↑' : '↓'}</span> : <ArrowUpDown className="w-3 h-3" />}
                   </button>
                 </th>
                 <th className="py-3 px-4">Status</th>
@@ -476,7 +472,7 @@ export function LettersListView({
                     <td className="py-3.5 px-4" />
                   </tr>
                 ))
-              ) : sortedItems.length === 0 ? (
+              ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center">
                     <p className="text-sm font-semibold text-slate-800">
@@ -502,7 +498,7 @@ export function LettersListView({
                   </td>
                 </tr>
               ) : (
-                sortedItems.map((letter) => (
+                items.map((letter) => (
                   <tr
                     key={letter.id}
                     onClick={() => onSelectLetter(letter.id)}
@@ -649,6 +645,7 @@ export function LettersListView({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              aria-label="Halaman sebelumnya"
               disabled={page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="p-1.5 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
@@ -660,6 +657,7 @@ export function LettersListView({
             </span>
             <button
               type="button"
+              aria-label="Halaman berikutnya"
               disabled={page >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="p-1.5 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"

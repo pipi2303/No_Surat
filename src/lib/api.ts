@@ -32,13 +32,21 @@ export async function apiRequest<T = any>(
     headers['x-demo-uid'] = activeDemoUidOverride;
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  if (!navigator.onLine && options.method && options.method !== 'GET') {
+    throw new Error('Anda offline. Tunggu hingga terhubung kembali, lalu coba lagi.');
+  }
+  let response: Response;
+  try {
+    response = await fetch(url, { ...options, headers });
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    throw new Error(options.method && options.method !== 'GET'
+      ? 'Koneksi terputus. Periksa hasil tindakan sebelum mencoba lagi.'
+      : 'Tidak dapat memuat data. Periksa koneksi Anda.');
+  }
 
   if (!response.ok) {
-    let errMsg = `HTTP Error ${response.status}`;
+    let errMsg = `Permintaan gagal (HTTP ${response.status}). Silakan coba lagi.`;
     try {
       const errData = await response.json();
       if (errData.error) errMsg = errData.error;

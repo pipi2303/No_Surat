@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { and, count, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   auditLogs,
@@ -431,7 +431,7 @@ export async function ensureSeeded() {
         {
           name: 'Standar Surat Internal & Memorandum',
           category: 'INTERNAL',
-          formatTemplate: '{SEQ}/{DEPT}/{TYPE}/{ROMAN_MONTH}/{YEAR}',
+          formatTemplate: 'INT/{SEQ}/{DEPT}/{TYPE}/{ROMAN_MONTH}/{YEAR}',
           scopeType: 'DEPARTMENT',
           resetPeriod: 'YEARLY',
           digitPadding: 3,
@@ -761,7 +761,7 @@ export async function getOrCreateUser(uid: string, email: string, displayName?: 
     }
 
     const depts = await db.select().from(departments);
-    const defaultDeptId = depts[0]?.id || null;
+    const defaultDeptId = process.env.NODE_ENV === 'production' ? null : depts[0]?.id || null;
 
     const result = await db
       .insert(users)
@@ -828,6 +828,62 @@ export async function authenticateWithCredentials(email: string, passwordPlain: 
   }
 }
 
+type Rule = typeof numberingRules.$inferSelect;
+type RuleInput = Pick<Rule, 'formatTemplate' | 'scopeType' | 'resetPeriod' | 'separator' | 'isActive'>;
+
+export function validateRule(input: RuleInput, others: Pick<Rule, 'isActive' | 'formatTemplate' | 'separator' | 'name'>[] = []) {
+  if (!input.isActive) return;
+  const template = input.formatTemplate.replaceAll('/', input.separator);
+  const required = ['{SEQ}'];
+  if (['DEPARTMENT', 'DEPT_AND_TYPE'].includes(input.scopeType)) required.push('{DEPT}');
+  if (['LETTER_TYPE', 'DEPT_AND_TYPE'].includes(input.scopeType)) required.push('{TYPE}');
+  if (input.resetPeriod !== 'NEVER') required.push('{YEAR}');
+  for (const token of required) {
+    if (!template.includes(token)) throw new Error('Format nomor wajib memuat ' + token);
+  }
+  if (input.resetPeriod === 'MONTHLY' && !/\{(ROMAN_MONTH|MONTH)\}/.test(template)) {
+    throw new Error('Reset bulanan membutuhkan {MONTH} atau {ROMAN_MONTH}.');
+  }
+  const conflict = others.find(r => r.isActive && r.formatTemplate.replaceAll('/', r.separator) === template);
+  if (conflict) throw new Error('Format nomor sama dengan aturan aktif: ' + conflict.name);
+}
+
+type Reader = Pick<typeof db, 'select'>;
+async function selectRule(reader: Reader, category: string, id?: number | null) {
+  const rules = await reader.select().from(numberingRules)
+    .where(and(eq(numberingRules.isActive, true), inArray(numberingRules.category, [category, 'ALL'])))
+    .orderBy(numberingRules.id);
+  const rule = id != null ? rules.find(r => r.id === id)
+    : rules.find(r => r.category === category) ?? rules[0];
+  if (!rule) throw new Error('Aturan penomoran tidak aktif atau tidak sesuai kategori surat.');
+  validateRule(rule);
+  return rule;
+}
+
+export function validatePublication(data: {
+  category: string; externalOriginalNumber?: string | null; subject: string; summary: string;
+  sender: string; recipient: string; destination: string; letterDate: string; registrationDate: string;
+}) {
+  if (data.category === 'INCOMING' && (data.externalOriginalNumber?.trim().length ?? 0) < 2) {
+    throw new Error('Lengkapi nomor asli pengirim melalui Edit Informasi sebelum menerbitkan surat masuk.');
+  }
+  if ([data.subject, data.summary].some(v => v.trim().length < 5) ||
+      [data.sender, data.recipient, data.destination].some(v => v.trim().length < 2)) {
+    throw new Error('Lengkapi informasi surat sebelum penerbitan.');
+  }
+  for (const value of [data.letterDate, data.registrationDate]) {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+      throw new Error('Tanggal surat atau registrasi tidak valid.');
+    }
+  }
+}
+
+async function checkNumber(reader: Reader, value: string) {
+  const [used] = await reader.select({ id: letters.id }).from(letters).where(eq(letters.officialNumber, value));
+  if (used) throw new Error('Nomor sudah digunakan. Periksa konflik format pada Aturan Penomoran.');
+}
+
 export async function previewLetterNumber(params: {
   category: string;
   departmentId: number;
@@ -851,32 +907,7 @@ export async function previewLetterNumber(params: {
       throw new Error('Departemen atau Jenis Surat tidak ditemukan.');
     }
 
-    let rule;
-    if (params.numberingRuleId) {
-      const found = await db
-        .select()
-        .from(numberingRules)
-        .where(eq(numberingRules.id, params.numberingRuleId));
-      rule = found[0];
-    }
-    if (!rule) {
-      const categoryRules = await db
-        .select()
-        .from(numberingRules)
-        .where(and(eq(numberingRules.category, params.category), eq(numberingRules.isActive, true)));
-      rule = categoryRules[0];
-    }
-    if (!rule) {
-      const fallbackRules = await db
-        .select()
-        .from(numberingRules)
-        .where(eq(numberingRules.isActive, true));
-      rule = fallbackRules[0];
-    }
-    if (!rule) {
-      throw new Error('Tidak ada aturan penomoran aktif yang ditemukan.');
-    }
-
+    const rule = await selectRule(db, params.category, params.numberingRuleId);
     const { year, month } = parseLetterDateParts(params.letterDate);
     const scopeKey = buildScopeKey(rule.scopeType, dept.code, lType.code);
     const { periodYear, periodMonth } = buildPeriodKeys(rule.resetPeriod, year, month);
@@ -894,7 +925,7 @@ export async function previewLetterNumber(params: {
       separator: rule.separator,
       digitPadding: rule.digitPadding,
       sequence: nextSeq,
-      companyCode: comp?.companyCode || 'CORP',
+      companyCode: comp?.companyCode || 'NTM',
       deptCode: dept.code,
       typeCode: lType.code,
       classCode: lClass?.code || 'BIASA',
@@ -902,6 +933,7 @@ export async function previewLetterNumber(params: {
       month,
     });
 
+    await checkNumber(db, formatted);
     return {
       isPreview: true,
       previewNumber: formatted,
@@ -972,32 +1004,8 @@ export async function createOrRegisterLetter(params: {
       let componentsJson: string | null = null;
 
       if (params.mode === 'REGISTER') {
-        let rule;
-        if (params.numberingRuleId) {
-          const rRows = await tx
-            .select()
-            .from(numberingRules)
-            .where(eq(numberingRules.id, params.numberingRuleId));
-          rule = rRows[0];
-        }
-        if (!rule) {
-          const catRules = await tx
-            .select()
-            .from(numberingRules)
-            .where(and(eq(numberingRules.category, params.category), eq(numberingRules.isActive, true)));
-          rule = catRules[0];
-        }
-        if (!rule) {
-          const allRules = await tx
-            .select()
-            .from(numberingRules)
-            .where(eq(numberingRules.isActive, true));
-          rule = allRules[0];
-        }
-        if (!rule) {
-          throw new Error('Aturan penomoran aktif tidak ditemukan untuk kategori ini.');
-        }
-
+        validatePublication(params);
+        const rule = await selectRule(tx, params.category, params.numberingRuleId);
         selectedRuleId = rule.id;
         const scopeKey = buildScopeKey(rule.scopeType, dept.code, lType.code);
         const { periodYear, periodMonth } = buildPeriodKeys(rule.resetPeriod, year, month);
@@ -1040,6 +1048,7 @@ export async function createOrRegisterLetter(params: {
         });
 
         officialNumber = formattedResult.formatted;
+        await checkNumber(tx, officialNumber);
         componentsJson = JSON.stringify({
           ...formattedResult.components,
           ruleId: rule.id,
@@ -1106,6 +1115,7 @@ export async function createOrRegisterLetter(params: {
 }
 
 export async function publishDraftLetter(params: {
+  restrictedDepartment?: number;
   letterId: number;
   numberingRuleId?: number;
   userUid: string;
@@ -1114,10 +1124,13 @@ export async function publishDraftLetter(params: {
 }) {
   try {
     return await db.transaction(async (tx) => {
-      const existingRows = await tx.select().from(letters).where(eq(letters.id, params.letterId));
+      const existingRows = await tx.select().from(letters).where(eq(letters.id, params.letterId)).for('update');
       const existing = existingRows[0];
       if (!existing) {
         throw new Error('Surat tidak ditemukan.');
+      }
+      if (params.restrictedDepartment != null && existing.departmentId !== params.restrictedDepartment) {
+        throw new Error('Departemen surat telah berubah.');
       }
       if (existing.status !== 'DRAFT') {
         throw new Error('Hanya surat berstatus Draft yang dapat diterbitkan nomor resminya.');
@@ -1137,26 +1150,8 @@ export async function publishDraftLetter(params: {
         .where(eq(letterClassifications.id, existing.classificationId));
       const [comp] = await tx.select().from(companySettings);
 
-      const ruleIdToUse = params.numberingRuleId || existing.numberingRuleId;
-      let rule;
-      if (ruleIdToUse) {
-        const found = await tx
-          .select()
-          .from(numberingRules)
-          .where(eq(numberingRules.id, ruleIdToUse));
-        rule = found[0];
-      }
-      if (!rule) {
-        const catRules = await tx
-          .select()
-          .from(numberingRules)
-          .where(and(eq(numberingRules.category, existing.category), eq(numberingRules.isActive, true)));
-        rule = catRules[0];
-      }
-      if (!rule) {
-        throw new Error('Aturan penomoran aktif tidak ditemukan.');
-      }
-
+      validatePublication(existing);
+      const rule = await selectRule(tx, existing.category, params.numberingRuleId ?? existing.numberingRuleId);
       const { year, month } = parseLetterDateParts(existing.letterDate);
       const scopeKey = buildScopeKey(rule.scopeType, dept.code, lType.code);
       const { periodYear, periodMonth } = buildPeriodKeys(rule.resetPeriod, year, month);
@@ -1196,6 +1191,7 @@ export async function publishDraftLetter(params: {
         month,
       });
 
+      await checkNumber(tx, formattedResult.formatted);
       const componentsJson = JSON.stringify({
         ...formattedResult.components,
         ruleId: rule.id,
@@ -1282,6 +1278,9 @@ export async function updateLetterDetails(params: {
     };
 
     if (existing.category === 'INCOMING' && params.externalOriginalNumber !== undefined) {
+      if (existing.status === 'REGISTERED' && params.externalOriginalNumber.trim().length < 2) {
+        throw new Error('Nomor asli pengirim wajib diisi.');
+      }
       updateData.externalOriginalNumber = params.externalOriginalNumber;
     }
 
@@ -1295,10 +1294,12 @@ export async function updateLetterDetails(params: {
     const updatedRows = await db
       .update(letters)
       .set(updateData)
-      .where(eq(letters.id, params.letterId))
+      .where(and(eq(letters.id, params.letterId), eq(letters.status, existing.status),
+        eq(letters.departmentId, existing.departmentId)))
       .returning();
 
     const updated = updatedRows[0];
+    if (!updated) throw new Error('Status atau departemen surat berubah. Muat ulang surat.');
 
     await recordAuditLog({
       userUid: params.userUid,
@@ -1331,7 +1332,7 @@ export async function cancelLetter(params: {
 }) {
   try {
     return await db.transaction(async (tx) => {
-      const existingRows = await tx.select().from(letters).where(eq(letters.id, params.letterId));
+      const existingRows = await tx.select().from(letters).where(eq(letters.id, params.letterId)).for('update');
       const existing = existingRows[0];
       if (!existing) {
         throw new Error('Surat tidak ditemukan.');
@@ -1380,6 +1381,9 @@ export async function cancelLetter(params: {
 }
 
 export async function queryLetters(filters: {
+  report?: boolean;
+  sortField?: 'officialNumber' | 'subject' | 'letterDate';
+  sortDir?: 'asc' | 'desc';
   search?: string;
   category?: string;
   departmentId?: number;
@@ -1419,9 +1423,13 @@ export async function queryLetters(filters: {
 
     const where = conditions.length > 0 ? and(...conditions) : undefined;
 
-    // SQL-level pagination + count — no full-table load into memory
+    const sortColumn = filters.sortField === 'subject' ? sql`lower(${letters.subject})`
+      : filters.sortField === 'officialNumber' ? sql`lower(coalesce(${letters.officialNumber}, ''))`
+      : letters.letterDate;
+    const direction = filters.sortDir === 'asc' ? asc : desc;
+    const rows = db.select().from(letters).where(where).orderBy(direction(sortColumn), direction(letters.id));
     const [rawRows, totalResult] = await Promise.all([
-      db.select().from(letters).where(where).orderBy(desc(letters.letterDate), desc(letters.id)).limit(limit).offset(offset),
+      filters.report ? rows : rows.limit(limit).offset(offset),
       db.select({ total: count() }).from(letters).where(where),
     ]);
 
@@ -1435,7 +1443,7 @@ export async function queryLetters(filters: {
       db.select().from(departments),
       db.select().from(letterTypes),
       db.select().from(letterClassifications),
-      db.select().from(letterAttachments).where(inArray(letterAttachments.letterId, rawRows.map((r) => r.id))),
+      filters.report ? [] : db.select().from(letterAttachments).where(inArray(letterAttachments.letterId, rawRows.map((r) => r.id))),
     ]);
 
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
@@ -1496,6 +1504,7 @@ export async function getLetterDetailById(letterId: number) {
 }
 
 export async function getDashboardAnalytics(filters: {
+  hideAudits?: boolean;
   year?: string;
   month?: string;
   departmentId?: number;
@@ -1516,7 +1525,7 @@ export async function getDashboardAnalytics(filters: {
       db.select().from(letters).where(whereLetters).orderBy(desc(letters.letterDate), desc(letters.id)),
       db.select().from(departments),
       db.select().from(letterTypes),
-      db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
+      filters.hideAudits ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
     ]);
 
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
@@ -1613,6 +1622,10 @@ export async function getDashboardAnalytics(filters: {
 }
 
 export async function ensureInitialAdmin(): Promise<void> {
+  if (process.env.NODE_ENV === 'production' && (!process.env.INITIAL_ADMIN_PASSWORD || process.env.INITIAL_ADMIN_PASSWORD === 'Admin123!')) {
+    console.warn('[INIT] Pembuatan admin awal dilewati. Atur INITIAL_ADMIN_PASSWORD yang unik.');
+    return;
+  }
   const email = process.env.INITIAL_ADMIN_EMAIL || 'admin@nosurat.local';
   const name  = process.env.INITIAL_ADMIN_NAME  || 'Administrator';
   const pass  = process.env.INITIAL_ADMIN_PASSWORD || 'Admin123!';

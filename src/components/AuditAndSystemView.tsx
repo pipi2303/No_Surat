@@ -1,3 +1,4 @@
+import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
@@ -20,7 +21,7 @@ interface AuditAndSystemViewProps {
   mode: 'AUDIT' | 'USERS' | 'SETTINGS';
   departments: Department[];
   userRole: RoleCode;
-  onToast: (message: string) => void;
+  onToast: (message: string, kind?: 'success' | 'warning' | 'error') => void;
 }
 
 export function AuditAndSystemView({
@@ -33,7 +34,16 @@ export function AuditAndSystemView({
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
   const [auditAction, setAuditAction] = useState('ALL');
-  const [auditEntity, setAuditEntity] = useState('ALL');
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditError, setAuditError] = useState('');
+  const [auditQuery, setAuditQuery] = useState({ search: '' });
+  const auditLimit = 50;
+  const auditPages = Math.max(1, Math.ceil(auditTotal / auditLimit));
+  const applyAuditSearch = () => {
+    setAuditPage(1);
+    setAuditQuery({ search: auditSearch.trim() });
+  };
   const [selectedLog, setSelectedLog] = useState<AuditLogItem | null>(null);
   const [loadingAudit, setLoadingAudit] = useState(false);
 
@@ -60,26 +70,47 @@ export function AuditAndSystemView({
     allPassed: boolean;
     results: Array<{ name: string; category: string; passed: boolean; details: string }>;
   } | null>(null);
+  const [savingUser, setSavingUser] = useState(false);
+  const guard = useFormGuard(savingUser);
+  const resetUser = () => {
+    guard.saved();
+    setUserError(null);
+    setEditingUserId(null);
+    setUName('');
+    setUEmail('');
+    setUPassword('');
+    setURole('STAFF');
+    setUActive(true);
+    setUDeptId('');
+  };
   const [runningTests, setRunningTests] = useState(false);
   const [openApiSpec, setOpenApiSpec] = useState<any>(null);
 
-  const loadAudits = async () => {
+  useEffect(() => {
+    if (mode !== 'AUDIT') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setSelectedLog(null);
     setLoadingAudit(true);
-    try {
-      const params = new URLSearchParams();
-      if (auditSearch.trim()) params.set('search', auditSearch.trim());
-      if (auditAction !== 'ALL') params.set('action', auditAction);
-      if (auditEntity !== 'ALL') params.set('entityType', auditEntity);
-      const res = await apiRequest<{ items: AuditLogItem[] }>(
-        `/api/audit-logs?${params.toString()}`
-      );
+    setAuditError('');
+    setAuditLogs([]);
+    const params = new URLSearchParams({
+      page: String(auditPage), limit: String(auditLimit),
+      search: auditQuery.search, action: auditAction,
+    });
+    apiRequest<{ items: AuditLogItem[]; total: number }>(
+      `/api/audit-logs?${params}`, { signal }
+    ).then(res => {
+      if (signal.aborted) return;
+      setAuditTotal(res.total);
       setAuditLogs(res.items);
-    } catch {
-      // handled
-    } finally {
-      setLoadingAudit(false);
-    }
-  };
+    }).catch(() => {
+      if (!signal.aborted) setAuditError('Jejak audit gagal dimuat. Silakan coba lagi.');
+    }).finally(() => {
+      if (!signal.aborted) setLoadingAudit(false);
+    });
+    return () => controller.abort();
+  }, [mode, auditPage, auditQuery, auditAction]);
 
   const loadUsers = async () => {
     try {
@@ -92,7 +123,7 @@ export function AuditAndSystemView({
       setRolesList(res.roles);
       setPermissionsList(res.permissions);
     } catch {
-      // handled
+      setUserError('Daftar pengguna gagal dimuat. Coba lagi.');
     }
   };
 
@@ -101,18 +132,19 @@ export function AuditAndSystemView({
       const spec = await apiRequest('/api/openapi.json');
       setOpenApiSpec(spec);
     } catch {
-      // handled
+      onToast('Dokumentasi API gagal dimuat.', 'error');
     }
   };
 
   useEffect(() => {
-    if (mode === 'AUDIT') loadAudits();
     if (mode === 'USERS') loadUsers();
     if (mode === 'SETTINGS') loadOpenApi();
-  }, [mode, auditAction, auditEntity]);
+  }, [mode]);
 
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingUser) return;
+    setSavingUser(true);
     setUserError(null);
     try {
       if (editingUserId) {
@@ -141,26 +173,27 @@ export function AuditAndSystemView({
         });
         onToast('Pengguna baru berhasil ditambahkan.');
       }
-      setEditingUserId(null);
-      setUName('');
-      setUEmail('');
-      setUPassword('');
-      loadUsers();
+      resetUser();
+      await loadUsers();
     } catch (err: any) {
-      setUserError(err.message);
+      setUserError(err.message || 'Gagal menyimpan pengguna.');
+    } finally {
+      setSavingUser(false);
     }
   };
 
   const handleRunIntegrationTests = async () => {
+    setTestReport(null);
     setRunningTests(true);
     try {
       const res = await apiRequest<typeof testReport>('/api/system/run-tests', {
         method: 'POST',
       });
       setTestReport(res);
-      onToast('Seluruh pengujian otomatis database & numbering engine selesai dijalankan.');
+      if (res?.allPassed) onToast('Seluruh uji sistem lulus.');
+      else onToast('Sebagian uji sistem gagal. Periksa hasil pengujian.', 'warning');
     } catch (err: any) {
-      onToast(err.message || 'Gagal menjalankan pengujian otomatis.');
+      onToast(err.message || 'Gagal menjalankan pengujian otomatis.', 'error');
     } finally {
       setRunningTests(false);
     }
@@ -190,7 +223,7 @@ export function AuditAndSystemView({
                 type="text"
                 value={auditSearch}
                 onChange={(e) => setAuditSearch(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && loadAudits()}
+                onKeyDown={(e) => e.key === 'Enter' && applyAuditSearch()}
                 placeholder="Cari pengguna, nomor, aktivitas..."
                 className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
               />
@@ -198,7 +231,7 @@ export function AuditAndSystemView({
 
             <select
               value={auditAction}
-              onChange={(e) => setAuditAction(e.target.value)}
+              onChange={(e) => { setAuditAction(e.target.value); applyAuditSearch(); }}
               className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
             >
               <option value="ALL">Semua Jenis Aktivitas</option>
@@ -215,7 +248,8 @@ export function AuditAndSystemView({
 
             <button
               type="button"
-              onClick={loadAudits}
+              aria-label="Terapkan pencarian audit"
+              onClick={applyAuditSearch}
               className="p-1.5 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 cursor-pointer"
             >
               <RefreshCw className={`w-4 h-4 ${loadingAudit ? 'animate-spin' : ''}`} />
@@ -268,6 +302,21 @@ export function AuditAndSystemView({
                 ))}
               </tbody>
             </table>
+            {auditError && <p role="alert" className="p-4 text-xs text-red-700">{auditError}</p>}
+            {!auditError && !loadingAudit && !auditLogs.length && (
+              <p className="p-4 text-xs text-slate-500">Tidak ada aktivitas yang sesuai.</p>
+            )}
+            <nav aria-label="Halaman audit" className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 p-3 text-xs">
+              <span>{loadingAudit ? 'Memuat…' : `${auditTotal} aktivitas · Halaman ${auditPage} / ${auditPages}`}</span>
+              <div className="flex gap-2">
+                <button type="button" disabled={loadingAudit || auditPage <= 1}
+                  className="border border-slate-300 px-3 py-1.5 rounded-lg disabled:opacity-40"
+                  onClick={() => setAuditPage(page => page - 1)}>Sebelumnya</button>
+                <button type="button" disabled={loadingAudit || auditPage >= auditPages}
+                  className="border border-slate-300 px-3 py-1.5 rounded-lg disabled:opacity-40"
+                  onClick={() => setAuditPage(page => page + 1)}>Berikutnya</button>
+              </div>
+            </nav>
           </div>
 
           {/* Audit Payload Diff Inspector */}
@@ -333,7 +382,7 @@ export function AuditAndSystemView({
   if (mode === 'USERS') {
     const isSuperAdmin = userRole === 'SUPER_ADMIN';
     return (
-      <div className="space-y-6">
+      <div inert={savingUser} className="space-y-6">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <h2 className="text-lg font-bold text-slate-900">
             Manajemen Pengguna & Hak Akses Berbasis Peran (RBAC)
@@ -345,7 +394,7 @@ export function AuditAndSystemView({
         </div>
 
         {userError && (
-          <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+          <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
             {userError}
           </div>
         )}
@@ -353,6 +402,7 @@ export function AuditAndSystemView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {isSuperAdmin && (
             <form
+              onChangeCapture={guard.mark}
               onSubmit={handleSaveUser}
               className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4 self-start"
             >
@@ -456,10 +506,7 @@ export function AuditAndSystemView({
                   <button
                     type="button"
                     onClick={() => {
-                      setEditingUserId(null);
-                      setUName('');
-                      setUEmail('');
-                      setUPassword('');
+                      if (guard.canLeave()) resetUser();
                     }}
                     className="py-2 px-3 bg-slate-100 text-slate-700 text-xs rounded-lg cursor-pointer"
                   >
@@ -511,6 +558,8 @@ export function AuditAndSystemView({
                           <button
                             type="button"
                             onClick={() => {
+                              if (!guard.canLeave()) return;
+                              resetUser();
                               setEditingUserId(u.id);
                               setUName(u.name);
                               setUEmail(u.email);
@@ -585,7 +634,7 @@ export function AuditAndSystemView({
           </p>
         </div>
 
-        <button
+        {userRole !== 'STAFF' && <button
           type="button"
           disabled={runningTests}
           onClick={handleRunIntegrationTests}
@@ -597,7 +646,7 @@ export function AuditAndSystemView({
               ? 'Menjalankan Uji Integrasi Database...'
               : 'Jalankan Automated Integration Tests'}
           </span>
-        </button>
+        </button>}
       </div>
 
       {/* Automated Integration Test Results */}

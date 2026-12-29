@@ -15,6 +15,7 @@ import {
 } from '../types.ts';
 
 interface ReportsViewProps {
+  dataRevision: number;
   departments: Department[];
   letterTypes: LetterType[];
   companySettings: CompanySettings | null;
@@ -31,6 +32,7 @@ type ReportTab =
   | 'USER_ACTIVITY';
 
 export function ReportsView({
+  dataRevision,
   departments,
   letterTypes,
   companySettings,
@@ -57,7 +59,9 @@ export function ReportsView({
   >([]);
   const [loading, setLoading] = useState(true);
 
-  const loadReports = async () => {
+  const [error, setError] = useState('');
+  const loadReports = async (signal: AbortSignal) => {
+    setError('');
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -74,18 +78,27 @@ export function ReportsView({
       const res = await apiRequest<{
         letters: LetterRecord[];
         userActivity: typeof userActivity;
-      }>(`/api/reports?${params.toString()}`);
+      }>(`/api/reports?${params.toString()}`, { signal });
+      if (signal.aborted) return;
 
       setLetters(res.letters);
       setUserActivity(res.userActivity);
+    } catch {
+      if (!signal.aborted) {
+        setLetters([]);
+        setUserActivity([]);
+        setError('Laporan gagal dimuat. Periksa akses dan coba lagi.');
+      }
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadReports();
-  }, [reportTab, category, departmentId, letterTypeId, year, dateFrom, dateTo]);
+    const controller = new AbortController();
+    loadReports(controller.signal);
+    return () => controller.abort();
+  }, [dataRevision, reportTab, category, departmentId, letterTypeId, year, dateFrom, dateTo]);
 
   const buildExportRows = () =>
     letters.map((l, idx) => ({
@@ -151,6 +164,7 @@ export function ReportsView({
 
   return (
     <div className="space-y-6">
+      {error && <p role="alert" className="text-red-700">{error}</p>}
       {/* Header & Export Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 no-print">
         <div>
@@ -166,6 +180,7 @@ export function ReportsView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={loading || !!error}
             onClick={handleExportCSV}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer"
           >
@@ -175,6 +190,7 @@ export function ReportsView({
 
           <button
             type="button"
+            disabled={loading || !!error}
             onClick={handleExportXLSX}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
           >
@@ -184,6 +200,7 @@ export function ReportsView({
 
           <button
             type="button"
+            disabled={loading || !!error}
             onClick={() => window.print()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
           >

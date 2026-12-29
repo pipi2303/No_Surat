@@ -1,3 +1,4 @@
+import { useBeforeUnload } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -27,6 +28,48 @@ import {
   RoleCode,
 } from '../types.ts';
 
+async function fetchAttachment(id: number, signal?: AbortSignal) {
+  const token = getAuthToken();
+  const res = await fetch(`/api/attachments/${id}/download`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal,
+  });
+  if (!res.ok) throw new Error('Gagal mengambil lampiran. Periksa akses Anda.');
+  return res.blob();
+}
+
+function AttachmentPreview({ id }: { id: number }) {
+  const [file, setFile] = useState<{ url: string; pdf: boolean } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    let url: string | undefined;
+    fetchAttachment(id, controller.signal).then(blob => {
+      if (controller.signal.aborted) return;
+      if (!['application/pdf', 'image/png', 'image/jpeg'].includes(blob.type)) {
+        throw new Error('Format pratinjau tidak didukung. Gunakan tombol Unduh.');
+      }
+      url = URL.createObjectURL(blob);
+      setFile({ url, pdf: blob.type === 'application/pdf' });
+    }).catch(err => {
+      if (!controller.signal.aborted) setError(err.message);
+    });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [id]);
+
+  if (error) return <p role="alert" className="text-xs text-red-700">{error}</p>;
+  if (!file) return <p className="text-xs">Memuat pratinjau…</p>;
+  if (file.pdf && navigator.pdfViewerEnabled === false) {
+    return <p className="text-xs">Browser ini tidak mendukung pratinjau PDF. Gunakan tombol Unduh.</p>;
+  }
+  return file.pdf
+    ? <iframe title="Pratinjau PDF" src={file.url} className="w-full h-96 bg-white rounded" />
+    : <img alt="Pratinjau lampiran" src={file.url} className="w-full max-h-96 object-contain" />;
+}
+
 interface LetterDetailModalProps {
   letterId: number;
   userRole: RoleCode;
@@ -35,7 +78,7 @@ interface LetterDetailModalProps {
   letterTypes: LetterType[];
   classifications: LetterClassification[];
   onClose: () => void;
-  onUpdated: (message: string) => void;
+  onUpdated: (message: string, warning?: boolean) => void;
 }
 
 export function LetterDetailModal({
@@ -52,7 +95,9 @@ export function LetterDetailModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [mode, setMode] = useState<'view' | 'edit' | 'cancel'>('view');
+  const isEditing = mode === 'edit';
+  const showCancelModal = mode === 'cancel';
   const [editSubject, setEditSubject] = useState('');
   const [editSender, setEditSender] = useState('');
   const [editRecipient, setEditRecipient] = useState('');
@@ -61,7 +106,6 @@ export function LetterDetailModal({
   const [editAdminNotes, setEditAdminNotes] = useState('');
   const [editExternalNumber, setEditExternalNumber] = useState('');
 
-  const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<number | null>(null);
@@ -69,21 +113,48 @@ export function LetterDetailModal({
   const canModify = userRole !== 'AUDITOR';
   const canCancel = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN_GA_HRD';
 
+  const canStartAction = mode === 'view' && !actionLoading && letter?.status !== 'CANCELLED';
+  const dirty = isEditing && letter ? (
+    editSubject !== letter.subject || editSender !== letter.sender ||
+    editRecipient !== letter.recipient || editDestination !== letter.destination ||
+    editSummary !== letter.summary || editAdminNotes !== (letter.adminNotes || '') ||
+    editExternalNumber !== (letter.externalOriginalNumber || '')
+  ) : showCancelModal && !!cancelReason;
+  useBeforeUnload(dirty || actionLoading);
+
+  const leaveAction = (close = false) => {
+    if (actionLoading || (dirty && !window.confirm('Perubahan belum disimpan. Buang perubahan dan lanjutkan?'))) return;
+    setError(null);
+    setMode('view');
+    setCancelReason('');
+    if (close) onClose();
+  };
+
+  const beginEdit = () => {
+    if (!letter || !canStartAction) return;
+    setError(null);
+    setEditSubject(letter.subject);
+    setEditSender(letter.sender);
+    setEditRecipient(letter.recipient);
+    setEditDestination(letter.destination);
+    setEditSummary(letter.summary);
+    setEditAdminNotes(letter.adminNotes || '');
+    setEditExternalNumber(letter.externalOriginalNumber || '');
+    setMode('edit');
+  };
+
   const loadDetail = async () => {
     setLoading(true);
     setError(null);
     try {
       const data = await apiRequest<LetterRecord>(`/api/letters/${letterId}`);
       setLetter(data);
-      setEditSubject(data.subject);
-      setEditSender(data.sender);
-      setEditRecipient(data.recipient);
-      setEditDestination(data.destination);
-      setEditSummary(data.summary);
-      setEditAdminNotes(data.adminNotes || '');
-      setEditExternalNumber(data.externalOriginalNumber || '');
+      setPreviewAttachmentId(id => data.attachments?.some(a => a.id === id) ? id : null);
+      return true;
     } catch (err: any) {
+      setLetter(null);
       setError(err.message || 'Gagal memuat detail surat.');
+      return false;
     } finally {
       setLoading(false);
     }
@@ -92,6 +163,11 @@ export function LetterDetailModal({
   useEffect(() => {
     loadDetail();
   }, [letterId]);
+
+  const refreshAfterSave = async (message: string) => {
+    const refreshed = await loadDetail();
+    onUpdated(refreshed ? message : message + ' Tutup lalu buka kembali detail surat untuk melihat data terbaru.', !refreshed);
+  };
 
   const handlePublishDraft = async () => {
     if (!letter) return;
@@ -102,8 +178,7 @@ export function LetterDetailModal({
         method: 'POST',
         body: JSON.stringify({}),
       });
-      await loadDetail();
-      onUpdated(`Nomor resmi berhasil diterbitkan: ${updated.officialNumber}`);
+      await refreshAfterSave(`Nomor resmi berhasil diterbitkan: ${updated.officialNumber}`);
     } catch (err: any) {
       setError(err.message || 'Gagal menerbitkan nomor resmi.');
     } finally {
@@ -128,9 +203,8 @@ export function LetterDetailModal({
           externalOriginalNumber: editExternalNumber,
         }),
       });
-      setIsEditing(false);
-      await loadDetail();
-      onUpdated('Perubahan data surat berhasil disimpan dan dicatat dalam Audit Trail.');
+      setMode('view');
+      await refreshAfterSave('Perubahan surat berhasil disimpan.');
     } catch (err: any) {
       setError(err.message || 'Gagal memperbarui data surat.');
     } finally {
@@ -151,9 +225,8 @@ export function LetterDetailModal({
         method: 'POST',
         body: JSON.stringify({ reason: cancelReason.trim() }),
       });
-      setShowCancelModal(false);
-      await loadDetail();
-      onUpdated(
+      setMode('view');
+      await refreshAfterSave(
         `Surat ${letter.officialNumber || letter.letterCode} telah dibatalkan. Nomor tetap dikunci dan tidak digunakan ulang.`
       );
     } catch (err: any) {
@@ -178,8 +251,7 @@ export function LetterDetailModal({
         method: 'POST',
         body: formData,
       });
-      await loadDetail();
-      onUpdated(`Lampiran "${file.name}" berhasil diunggah.`);
+      await refreshAfterSave(`Lampiran "${file.name}" berhasil diunggah.`);
     } catch (err: any) {
       setError(err.message || 'Gagal mengunggah lampiran.');
     } finally {
@@ -187,13 +259,13 @@ export function LetterDetailModal({
     }
   };
 
-  const handleDeleteAttachment = async (attId: number) => {
+  const handleDeleteAttachment = async (attId: number, fileName: string) => {
+    if (!canStartAction || !window.confirm(`Hapus lampiran “${fileName}”? Berkas yang dihapus tidak dapat dipulihkan.`)) return;
     setActionLoading(true);
     setError(null);
     try {
       await apiRequest(`/api/attachments/${attId}`, { method: 'DELETE' });
-      await loadDetail();
-      onUpdated('Lampiran berhasil dihapus.');
+      await refreshAfterSave('Lampiran berhasil dihapus.');
     } catch (err: any) {
       setError(err.message || 'Gagal menghapus lampiran.');
     } finally {
@@ -203,12 +275,7 @@ export function LetterDetailModal({
 
   const handleDownloadAttachment = async (attId: number, fileName: string) => {
     try {
-      const token = getAuthToken();
-      const res = await fetch(`/api/attachments/${attId}/download`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) throw new Error('Gagal mengunduh berkas.');
-      const blob = await res.blob();
+      const blob = await fetchAttachment(attId);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -245,15 +312,15 @@ export function LetterDetailModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+    <div role="dialog" aria-modal="true" aria-label="Detail surat" className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
         {/* Modal Top Bar */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50 no-print">
+        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap gap-2 items-center justify-between bg-slate-50 no-print">
           <div>
             <div className="text-xs font-mono text-slate-500">
               DETAIL & ARSIP REGISTRASI SURAT · ID #{letter?.letterCode || letterId}
             </div>
-            <h3 className="text-base font-bold text-slate-900 mt-0.5">
+            <h3 className="break-all text-base font-bold text-slate-900 mt-0.5">
               {letter?.officialNumber || `Draft Surat (${letter?.letterCode || ''})`}
             </h3>
           </div>
@@ -277,7 +344,9 @@ export function LetterDetailModal({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              aria-label="Tutup detail surat"
+              disabled={actionLoading}
+              onClick={() => leaveAction(true)}
               className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-200/60 cursor-pointer"
             >
               <X className="w-5 h-5" />
@@ -286,11 +355,11 @@ export function LetterDetailModal({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-6">
+        <div inert={actionLoading} className="p-3 sm:p-6 overflow-y-auto space-y-6">
           {loading ? (
             <div className="py-12 text-center text-xs text-slate-500">Memuat rincian surat...</div>
           ) : !letter ? (
-            <div className="py-12 text-center text-xs text-red-600">
+            <div role="alert" className="py-12 text-center text-xs text-red-600">
               {error || 'Data surat tidak ditemukan.'}
             </div>
           ) : (
@@ -319,7 +388,7 @@ export function LetterDetailModal({
               </div>
 
               {error && (
-                <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                <div role="alert" className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
                   {error}
                 </div>
               )}
@@ -383,8 +452,8 @@ export function LetterDetailModal({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {letter.status === 'DRAFT' && canModify && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {letter.status === 'DRAFT' && canModify && canStartAction && (
                     <button
                       type="button"
                       disabled={actionLoading}
@@ -396,10 +465,10 @@ export function LetterDetailModal({
                     </button>
                   )}
 
-                  {letter.status !== 'CANCELLED' && canModify && !isEditing && (
+                  {canStartAction && canModify && (
                     <button
                       type="button"
-                      onClick={() => setIsEditing(true)}
+                      onClick={beginEdit}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-medium rounded-lg cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
@@ -407,10 +476,10 @@ export function LetterDetailModal({
                     </button>
                   )}
 
-                  {letter.status !== 'CANCELLED' && canCancel && !showCancelModal && (
+                  {canStartAction && canCancel && (
                     <button
                       type="button"
-                      onClick={() => setShowCancelModal(true)}
+                      onClick={() => { setError(null); setMode('cancel'); }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 border border-red-200 hover:bg-red-100 text-red-700 text-xs font-semibold rounded-lg cursor-pointer"
                     >
                       <Ban className="w-3.5 h-3.5" />
@@ -444,7 +513,8 @@ export function LetterDetailModal({
                   <div className="flex items-center justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setShowCancelModal(false)}
+                      disabled={actionLoading}
+                      onClick={() => leaveAction()}
                       className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
                     >
                       Urungkan
@@ -552,7 +622,8 @@ export function LetterDetailModal({
                     <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => setIsEditing(false)}
+                        disabled={actionLoading}
+                        onClick={() => leaveAction()}
                         className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
                       >
                         Batal
@@ -703,7 +774,7 @@ export function LetterDetailModal({
                     </h4>
                   </div>
 
-                  {canModify && letter.status !== 'CANCELLED' && (
+                  {canModify && canStartAction && (
                     <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold rounded-lg cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Unggah Lampiran</span>
@@ -745,7 +816,7 @@ export function LetterDetailModal({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          {(att.mimeType.includes('image') || att.mimeType.includes('pdf')) && (
+                          {(['application/pdf', 'image/jpeg', 'image/png'].includes(att.mimeType)) && (
                             <button
                               type="button"
                               onClick={() =>
@@ -767,10 +838,10 @@ export function LetterDetailModal({
                             <Download className="w-3.5 h-3.5" />
                             <span>Unduh</span>
                           </button>
-                          {canModify && letter.status !== 'CANCELLED' && (
+                          {canModify && canStartAction && (
                             <button
                               type="button"
-                              onClick={() => handleDeleteAttachment(att.id)}
+                              onClick={() => handleDeleteAttachment(att.id, att.fileName)}
                               className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
                               title="Hapus Lampiran"
                             >
@@ -795,11 +866,7 @@ export function LetterDetailModal({
                         Tutup Pratinjau
                       </button>
                     </div>
-                    <iframe
-                      title="Document Preview"
-                      src={`/api/attachments/${previewAttachmentId}/download?inline=true`}
-                      className="w-full h-72 bg-white rounded border border-slate-300"
-                    />
+                    <AttachmentPreview key={previewAttachmentId} id={previewAttachmentId} />
                   </div>
                 )}
               </div>

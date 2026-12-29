@@ -36,6 +36,7 @@ export function GlobalSearchBar({
   const [categoryFilter, setCategoryFilter] = useState<LetterCategory | 'ALL'>('ALL');
   const [results, setResults] = useState<LetterRecord[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState<number>(-1);
@@ -73,10 +74,16 @@ export function GlobalSearchBar({
   // Debounced live search across all categories
   useEffect(() => {
     const trimmed = query.trim();
-    if (!isOpen) return;
+    if (!isOpen) { setLoading(false); return; }
 
+    const controller = new AbortController();
+    const { signal } = controller;
+    setActiveIndex(-1);
+    setResults([]);
+    setSearchFailed(false);
+    setTotalMatches(0);
+    setLoading(true);
     const timer = setTimeout(async () => {
-      setLoading(true);
       try {
         const params = new URLSearchParams();
         if (trimmed) {
@@ -91,19 +98,23 @@ export function GlobalSearchBar({
         const res = await apiRequest<{
           items: LetterRecord[];
           total: number;
-        }>(`/api/letters?${params.toString()}`);
+        }>(`/api/letters?${params.toString()}`, { signal });
+        if (signal.aborted) return;
 
         setResults(res.items);
         setTotalMatches(res.total);
         setActiveIndex(-1);
-      } catch (err) {
-        console.error('Global search error:', err);
+      } catch {
+        if (!signal.aborted) setSearchFailed(true);
       } finally {
-        setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     }, 180);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [query, categoryFilter, isOpen]);
 
   const handleKeyDownInput = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -214,7 +225,9 @@ export function GlobalSearchBar({
 
           {/* Results List */}
           <div className="max-h-[360px] overflow-y-auto divide-y divide-slate-100">
-            {results.length === 0 && !loading ? (
+            {searchFailed ? (
+              <p role="alert" className="p-4 text-xs text-red-700">Pencarian gagal. Silakan coba lagi.</p>
+            ) : results.length === 0 && !loading ? (
               <div className="py-10 px-4 text-center space-y-1.5">
                 <FileText className="w-6 h-6 text-slate-300 mx-auto" />
                 <div className="text-xs font-semibold text-slate-700">

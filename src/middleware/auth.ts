@@ -1,3 +1,4 @@
+import { sessionUser } from '../lib/sessions.ts';
 import { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import { getOrCreateUser, getUserByUid } from '../db/repository.ts';
@@ -33,14 +34,10 @@ export const requireAuth = async (
   try {
     const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
-    // 1. Demo / Credential Session Token (`demo_session:<uid>`) — dev/staging only
-    if (token.startsWith('demo_session:')) {
-      if (IS_PRODUCTION) {
-        return res.status(401).json({ error: 'Credential login tidak tersedia di environment produksi.' });
-      }
-      const targetUid = token.replace('demo_session:', '').trim();
-      const dbUser = await getUserByUid(targetUid);
-      if (!dbUser || !dbUser.isActive) {
+    if (token.startsWith('session_')) {
+      const uid = await sessionUser(token);
+      const dbUser = uid && await getUserByUid(uid);
+      if (!dbUser || !dbUser.isActive || (IS_PRODUCTION && dbUser.isDemo)) {
         return res.status(401).json({ error: 'Akun pengguna tidak ditemukan atau nonaktif.' });
       }
       req.authUser = {
@@ -77,7 +74,7 @@ export const requireAuth = async (
       }
     }
 
-    if (!decodedToken.email) {
+    if (!decodedToken.email || !decodedToken.email_verified) {
       return res.status(403).json({ error: 'Akun Firebase harus memiliki alamat email yang terdaftar.' });
     }
     const dbUser = await getOrCreateUser(decodedToken.uid, decodedToken.email, decodedToken.name);

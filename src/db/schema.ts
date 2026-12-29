@@ -17,6 +17,12 @@ export const users = pgTable('users', {
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
+export const loginSessions = pgTable('login_sessions', {
+  tokenHash: text('token_hash').primaryKey(),
+  uid: text('uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
+
 // 2. Roles table
 export const roles = pgTable('roles', {
   id: serial('id').primaryKey(),

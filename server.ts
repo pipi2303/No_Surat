@@ -1,3 +1,4 @@
+import { issueSession, revokeSession } from './src/lib/sessions.ts';
 import express, { Request, Response, NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
@@ -37,6 +38,7 @@ import {
   queryLetters,
   recordAuditLog,
   updateLetterDetails,
+  validateRule,
 } from './src/db/repository.ts';
 import { AuthRequest, requireAuth, requireRoles } from './src/middleware/auth.ts';
 import {
@@ -84,7 +86,7 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https:",
       "connect-src 'self' https://*.googleapis.com https://*.firebase.com wss://*.firebaseio.com",
-      "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+      "frame-src 'self' blob: https://accounts.google.com https://*.firebaseapp.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -112,6 +114,7 @@ app.use(express.json({ limit: '2mb' }));
 // Global rate limit — ponytail: in-process only; use Redis if multi-instance Cloud Run
 const _apiHits = new Map<string, { n: number; reset: number }>();
 app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (req.path === '/health') return next();
   const ip = req.ip ?? 'unknown';
   const now = Date.now();
@@ -195,11 +198,11 @@ app.get('/api/health', async (_req, res) => {
 app.get('/api/auth/demo-accounts', async (_req, res) => {
   // Disabled in production — no demo accounts exist and real user list must not be exposed
   if (process.env.NODE_ENV === 'production') {
-    return res.status(404).json({ error: 'Not found.' });
+    return res.json({ accounts: [] });
   }
   try {
     await ensureSeeded();
-    const allUsers = await db.select().from(users);
+    const allUsers = await db.select().from(users).orderBy(users.id);
     const allDepts = await db.select().from(departments);
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
 
@@ -242,7 +245,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const user = await authenticateWithCredentials(parsed.data.email, parsed.data.password);
-    if (!user) {
+    if (!user || (process.env.NODE_ENV === 'production' && (user.isDemo || (user.uid.startsWith('admin-init-') && parsed.data.password === 'Admin123!')))) {
       return res.status(401).json({ error: 'Email atau password tidak sesuai, atau akun nonaktif.' });
     }
 
@@ -258,7 +261,7 @@ app.post('/api/auth/login', async (req, res) => {
     });
 
     res.json({
-      token: `demo_session:${user.uid}`,
+      token: await issueSession(user.uid),
       user: {
         id: user.id,
         uid: user.uid,
@@ -301,7 +304,7 @@ app.post('/api/auth/switch-demo', requireAuth, async (req: AuthRequest, res) => 
     });
 
     res.json({
-      token: `demo_session:${user.uid}`,
+      token: await issueSession(user.uid),
       user: {
         id: user.id,
         uid: user.uid,
@@ -348,6 +351,7 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
 
 app.post('/api/auth/logout', requireAuth, async (req: AuthRequest, res) => {
   try {
+    await revokeSession(req.headers.authorization!.slice(7));
     if (req.authUser) {
       await recordAuditLog({
         userUid: req.authUser.uid,
@@ -369,12 +373,45 @@ app.post('/api/auth/logout', requireAuth, async (req: AuthRequest, res) => {
 // 2. DASHBOARD & ANALYTICS
 // ============================================================================
 
-app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
+// Apply the same department boundary to lists, individual records and files.
+function restrictDepartment(req: AuthRequest, res: Response, next: NextFunction) {
+  checkDepartment(req, res, next).catch(next);
+}
+
+async function checkDepartment(req: AuthRequest, res: Response, next: NextFunction) {
+  const user = req.authUser!;
+  if (user.roleCode !== 'STAFF') return next();
+  const dept = user.departmentId;
+  const denied = () => res.status(403).json({ error: 'Akses dibatasi ke departemen Anda.' });
+  if (!dept) return denied();
+  if ([req.query.departmentId, req.body?.departmentId].some(id => id != null && Number(id) !== dept)) {
+    return denied();
+  }
+  if (req.params.id) {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id)) return denied();
+    const [match] = req.path.startsWith('/api/attachments/')
+      ? await db.select({ id: letters.id }).from(letterAttachments)
+          .innerJoin(letters, eq(letters.id, letterAttachments.letterId))
+          .where(and(eq(letterAttachments.id, id), eq(letters.departmentId, dept)))
+      : await db.select({ id: letters.id }).from(letters)
+          .where(and(eq(letters.id, id), eq(letters.departmentId, dept)));
+    if (!match) return denied();
+  }
+  next();
+}
+
+function departmentFilter(req: AuthRequest) {
+  return req.authUser!.roleCode === 'STAFF' ? req.authUser!.departmentId!
+    : req.query.departmentId ? Number(req.query.departmentId) : undefined;
+}
+
+app.get('/api/dashboard', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const year = (req.query.year as string) || String(new Date().getFullYear());
     const month = (req.query.month as string) || 'ALL';
-    const departmentId = req.query.departmentId ? Number(req.query.departmentId) : undefined;
-    const data = await getDashboardAnalytics({ year, month, departmentId });
+    const departmentId = departmentFilter(req);
+    const data = await getDashboardAnalytics({ year, month, departmentId, hideAudits: req.authUser!.roleCode === 'STAFF' });
     res.json(data);
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memuat analitik dashboard.' });
@@ -385,7 +422,7 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
 // 3. MASTER DATA CRUD (Departments, Letter Types, Classifications, Numbering Rules, Company Settings)
 // ============================================================================
 
-app.get('/api/master-bundle', requireAuth, async (_req, res) => {
+app.get('/api/master-bundle', requireAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeeded();
     const [depts, types, classifications, rules, counters, settingsRows] = await Promise.all([
@@ -398,11 +435,11 @@ app.get('/api/master-bundle', requireAuth, async (_req, res) => {
     ]);
 
     res.json({
-      departments: depts,
+      departments: req.authUser!.roleCode === 'STAFF' ? depts.filter(d => d.id === req.authUser!.departmentId) : depts,
       letterTypes: types,
       classifications,
       numberingRules: rules,
-      numberingCounters: counters,
+      numberingCounters: req.authUser!.roleCode === 'STAFF' ? [] : counters,
       companySettings: settingsRows[0] || null,
     });
   } catch (error: any) {
@@ -740,13 +777,19 @@ app.post(
         return res.status(400).json({ error: parsed.error.issues[0].message });
       }
 
-      const [created] = await db
-        .insert(numberingRules)
-        .values({
-          ...parsed.data,
-          dateSource: 'LETTER_DATE', // Locked to Tanggal Surat per confirmed decision
-        })
-        .returning();
+      const created = await db.transaction(async tx => {
+        await tx.execute(sql`LOCK TABLE numbering_rules IN SHARE ROW EXCLUSIVE MODE`);
+        const rules = await tx.select().from(numberingRules);
+        validateRule(parsed.data, rules);
+        const [created] = await tx
+          .insert(numberingRules)
+          .values({
+            ...parsed.data,
+            dateSource: 'LETTER_DATE', // Locked to Tanggal Surat per confirmed decision
+          })
+          .returning();
+        return created;
+      });
 
       await recordAuditLog({
         userUid: req.authUser!.uid,
@@ -760,7 +803,7 @@ app.post(
       });
       res.status(201).json(created);
     } catch (error: any) {
-      res.status(500).json({ error: error.message || 'Gagal membuat aturan penomoran.' });
+      res.status(400).json({ error: error.message || 'Gagal membuat aturan penomoran.' });
     }
   }
 );
@@ -796,15 +839,21 @@ app.put(
       }
 
       // Note: Changing a rule only affects newly registered letters; historical letters retain their snapshot
-      const [updated] = await db
-        .update(numberingRules)
-        .set({
-          ...parsed.data,
-          dateSource: 'LETTER_DATE',
-          updatedAt: new Date(),
-        })
-        .where(eq(numberingRules.id, id))
-        .returning();
+      const updated = await db.transaction(async tx => {
+        await tx.execute(sql`LOCK TABLE numbering_rules IN SHARE ROW EXCLUSIVE MODE`);
+        const rules = await tx.select().from(numberingRules);
+        validateRule(parsed.data, rules.filter(r => r.id !== id));
+        const [updated] = await tx
+          .update(numberingRules)
+          .set({
+            ...parsed.data,
+            dateSource: 'LETTER_DATE',
+            updatedAt: new Date(),
+          })
+          .where(eq(numberingRules.id, id))
+          .returning();
+        return updated;
+      });
 
       await recordAuditLog({
         userUid: req.authUser!.uid,
@@ -820,7 +869,7 @@ app.put(
 
       res.json(updated);
     } catch (error: any) {
-      res.status(500).json({ error: error.message || 'Gagal memperbarui aturan penomoran.' });
+      res.status(400).json({ error: error.message || 'Gagal memperbarui aturan penomoran.' });
     }
   }
 );
@@ -884,14 +933,14 @@ app.put(
 // 4. NUMBERING PREVIEW & LETTER MANAGEMENT (NO APPROVAL WORKFLOW!)
 // ============================================================================
 
-app.post('/api/numbering/preview', requireAuth, async (req: AuthRequest, res) => {
+app.post('/api/numbering/preview', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const schema = z.object({
       category: z.enum(['OUTGOING', 'INCOMING', 'INTERNAL']),
       departmentId: z.number().int().positive(),
       letterTypeId: z.number().int().positive(),
       classificationId: z.number().int().positive(),
-      letterDate: z.string().min(8),
+      letterDate: z.string().date(),
       numberingRuleId: z.number().int().positive().optional(),
     });
     const parsed = schema.safeParse(req.body);
@@ -906,18 +955,21 @@ app.post('/api/numbering/preview', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
-app.get('/api/letters', requireAuth, async (req: AuthRequest, res) => {
+app.get('/api/letters', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const result = await queryLetters({
       search: req.query.search as string | undefined,
       category: req.query.category as string | undefined,
-      departmentId: req.query.departmentId ? Number(req.query.departmentId) : undefined,
+      departmentId: departmentFilter(req),
       letterTypeId: req.query.letterTypeId ? Number(req.query.letterTypeId) : undefined,
       classificationId: req.query.classificationId ? Number(req.query.classificationId) : undefined,
       status: req.query.status as string | undefined,
       year: req.query.year as string | undefined,
       dateFrom: req.query.dateFrom as string | undefined,
       dateTo: req.query.dateTo as string | undefined,
+      sortField: req.query.sortField === 'subject' || req.query.sortField === 'officialNumber'
+        ? req.query.sortField : 'letterDate',
+      sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
       page: req.query.page ? Number(req.query.page) : 1,
       limit: req.query.limit ? Number(req.query.limit) : 10,
     });
@@ -927,7 +979,7 @@ app.get('/api/letters', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
-app.get('/api/letters/:id', requireAuth, async (req: AuthRequest, res) => {
+app.get('/api/letters/:id', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
     const detail = await getLetterDetailById(id);
@@ -942,24 +994,24 @@ app.get('/api/letters/:id', requireAuth, async (req: AuthRequest, res) => {
 
 app.post(
   '/api/letters',
-  requireAuth,
+  requireAuth, restrictDepartment,
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'STAFF']),
   async (req: AuthRequest, res) => {
     try {
       const schema = z.object({
         category: z.enum(['OUTGOING', 'INCOMING', 'INTERNAL']),
         mode: z.enum(['DRAFT', 'REGISTER']),
-        externalOriginalNumber: z.string().optional().default(''),
+        externalOriginalNumber: z.string().trim().optional().default(''),
         letterTypeId: z.number().int().positive('Jenis surat wajib dipilih'),
         departmentId: z.number().int().positive('Departemen wajib dipilih'),
         classificationId: z.number().int().positive('Klasifikasi surat wajib dipilih'),
-        letterDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Tanggal surat wajib berformat YYYY-MM-DD'),
-        registrationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Tanggal registrasi wajib berformat YYYY-MM-DD'),
-        subject: z.string().min(5, 'Perihal surat minimal 5 karakter'),
-        sender: z.string().min(2, 'Pengirim wajib diisi'),
-        recipient: z.string().min(2, 'Penerima wajib diisi'),
-        destination: z.string().min(2, 'Tujuan surat wajib diisi'),
-        summary: z.string().min(5, 'Ringkasan / isi pokok surat minimal 5 karakter'),
+        letterDate: z.string().date(),
+        registrationDate: z.string().date(),
+        subject: z.string().trim().min(5, 'Perihal surat minimal 5 karakter'),
+        sender: z.string().trim().min(2, 'Pengirim wajib diisi'),
+        recipient: z.string().trim().min(2, 'Penerima wajib diisi'),
+        destination: z.string().trim().min(2, 'Tujuan surat wajib diisi'),
+        summary: z.string().trim().min(5, 'Ringkasan / isi pokok surat minimal 5 karakter'),
         adminNotes: z.string().optional().default(''),
         numberingRuleId: z.number().int().positive().optional(),
       });
@@ -995,20 +1047,20 @@ app.post(
 
 app.put(
   '/api/letters/:id',
-  requireAuth,
+  requireAuth, restrictDepartment,
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'STAFF']),
   async (req: AuthRequest, res) => {
     try {
       const letterId = Number(req.params.id);
       const schema = z.object({
-        subject: z.string().min(5, 'Perihal surat minimal 5 karakter'),
-        sender: z.string().min(2, 'Pengirim wajib diisi'),
-        recipient: z.string().min(2, 'Penerima wajib diisi'),
-        destination: z.string().min(2, 'Tujuan surat wajib diisi'),
-        summary: z.string().min(5, 'Ringkasan minimal 5 karakter'),
+        subject: z.string().trim().min(5, 'Perihal surat minimal 5 karakter'),
+        sender: z.string().trim().min(2, 'Pengirim wajib diisi'),
+        recipient: z.string().trim().min(2, 'Penerima wajib diisi'),
+        destination: z.string().trim().min(2, 'Tujuan surat wajib diisi'),
+        summary: z.string().trim().min(5, 'Ringkasan minimal 5 karakter'),
         adminNotes: z.string().optional().default(''),
-        externalOriginalNumber: z.string().optional(),
-        letterDate: z.string().optional(),
+        externalOriginalNumber: z.string().trim().optional(),
+        letterDate: z.string().date().optional(),
         departmentId: z.number().int().positive().optional(),
         letterTypeId: z.number().int().positive().optional(),
         classificationId: z.number().int().positive().optional(),
@@ -1035,13 +1087,14 @@ app.put(
 
 app.post(
   '/api/letters/:id/register',
-  requireAuth,
+  requireAuth, restrictDepartment,
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'STAFF']),
   async (req: AuthRequest, res) => {
     try {
       const letterId = Number(req.params.id);
       const numberingRuleId = req.body.numberingRuleId ? Number(req.body.numberingRuleId) : undefined;
       const updated = await publishDraftLetter({
+        restrictedDepartment: req.authUser!.roleCode === 'STAFF' ? req.authUser!.departmentId! : undefined,
         letterId,
         numberingRuleId,
         userUid: req.authUser!.uid,
@@ -1057,7 +1110,7 @@ app.post(
 
 app.post(
   '/api/letters/:id/cancel',
-  requireAuth,
+  requireAuth, restrictDepartment,
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD']),
   async (req: AuthRequest, res) => {
     try {
@@ -1091,7 +1144,7 @@ app.post(
 
 app.post(
   '/api/letters/:id/attachments',
-  requireAuth,
+  requireAuth, restrictDepartment,
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'STAFF']),
   upload.single('file'),
   async (req: AuthRequest, res) => {
@@ -1106,6 +1159,11 @@ app.post(
         // Clean up the uploaded temp file on 404
         if (!IS_GCS && req.file?.path) fs.unlink(req.file.path, () => {});
         return res.status(404).json({ error: 'Surat tidak ditemukan.' });
+      }
+
+      if (existingRows[0].status === 'CANCELLED') {
+        if (!IS_GCS && req.file.path) fs.unlink(req.file.path, () => {});
+        return res.status(409).json({ error: 'Lampiran surat yang dibatalkan tidak dapat diubah.' });
       }
 
       // Persist to GCS if configured; disk storage already written by multer
@@ -1144,7 +1202,7 @@ app.post(
   }
 );
 
-app.get('/api/attachments/:id/download', requireAuth, async (req: AuthRequest, res) => {
+app.get('/api/attachments/:id/download', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
     const rows = await db.select().from(letterAttachments).where(eq(letterAttachments.id, id));
@@ -1190,7 +1248,7 @@ app.get('/api/attachments/:id/download', requireAuth, async (req: AuthRequest, r
 
 app.delete(
   '/api/attachments/:id',
-  requireAuth,
+  requireAuth, restrictDepartment,
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'STAFF']),
   async (req: AuthRequest, res) => {
     try {
@@ -1201,6 +1259,10 @@ app.delete(
         return res.status(404).json({ error: 'Lampiran tidak ditemukan.' });
       }
 
+      const [parent] = await db.select({ status: letters.status }).from(letters).where(eq(letters.id, att.letterId));
+      if (!parent || parent.status === 'CANCELLED') {
+        return res.status(409).json({ error: 'Lampiran surat ini tidak dapat dihapus.' });
+      }
       await removeFile(att.storedName, UPLOADS_DIR);
       await db.delete(letterAttachments).where(eq(letterAttachments.id, id));
 
@@ -1226,18 +1288,17 @@ app.delete(
 // 6. REPORTS & AUDIT TRAIL & USER MANAGEMENT
 // ============================================================================
 
-app.get('/api/reports', requireAuth, async (req: AuthRequest, res) => {
+app.get('/api/reports', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const { items } = await queryLetters({
       category: req.query.category as string | undefined,
-      departmentId: req.query.departmentId ? Number(req.query.departmentId) : undefined,
+      departmentId: departmentFilter(req),
       letterTypeId: req.query.letterTypeId ? Number(req.query.letterTypeId) : undefined,
       status: req.query.status as string | undefined,
       year: req.query.year as string | undefined,
       dateFrom: req.query.dateFrom as string | undefined,
       dateTo: req.query.dateTo as string | undefined,
-      page: 1,
-      limit: 200,
+      report: true,
     });
 
     // Group user registration activity
@@ -1294,7 +1355,7 @@ app.get(
       const where = conditions.length > 0 ? and(...conditions) : undefined;
 
       const [logs, totalResult] = await Promise.all([
-        db.select().from(auditLogs).where(where).orderBy(desc(auditLogs.createdAt)).limit(limit).offset(offset),
+        db.select().from(auditLogs).where(where).orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(limit).offset(offset),
         db.select({ total: count() }).from(auditLogs).where(where),
       ]);
 
@@ -1434,6 +1495,10 @@ app.put(
         .set(updateFields)
         .where(eq(users.id, id))
         .returning();
+
+      if (updateFields.passwordHash || !updated.isActive) {
+        await pool.query('DELETE FROM login_sessions WHERE uid = $1', [updated.uid]);
+      }
 
       await recordAuditLog({
         userUid: req.authUser!.uid,

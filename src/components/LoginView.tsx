@@ -1,3 +1,4 @@
+import { InstallApp } from './InstallApp.tsx';
 import React, { useState } from 'react';
 import {
   ArrowRight,
@@ -40,47 +41,30 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
   const [loading, setLoading] = useState(false);
   const [loadingUid, setLoadingUid] = useState<string | null>(null);
 
-  const handleCredentialLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      setAuthToken(res.token, null);
-      onAuthenticated(res.user, res.token);
-    } catch (err: any) {
-      setError(err.message || 'Gagal masuk. Periksa kembali email dan kata sandi Anda.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  const hasDemoAccounts = demoAccounts.length > 0;
+  const demoPassword = 'Demo123!';
   const handleSelectAccountPreset = (account: DemoAccount) => {
     setSelectedUid(account.uid);
     setEmail(account.email);
-    setPassword('Demo123!');
+    setPassword(demoPassword);
     setError(null);
   };
 
-  const handleInstantLogin = async (account: DemoAccount) => {
+  const login = async (account?: DemoAccount) => {
+    if (account) handleSelectAccountPreset(account);
     setError(null);
-    setSelectedUid(account.uid);
-    setEmail(account.email);
-    setPassword('Demo123!');
     setLoading(true);
-    setLoadingUid(account.uid);
+    setLoadingUid(account?.uid ?? null);
     try {
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/switch-demo', {
+      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ uid: account.uid }),
+        body: JSON.stringify(account
+          ? { email: account.email, password: demoPassword }
+          : { email: email.trim(), password }),
       });
-      setAuthToken(res.token, null);
-      onAuthenticated(res.user, res.token);
+      await onAuthenticated(res.user, res.token);
     } catch (err: any) {
-      setError(err.message || 'Gagal masuk dengan akun terpilih.');
+      setError(err.message || 'Gagal masuk. Periksa kembali email dan kata sandi Anda.');
     } finally {
       setLoading(false);
       setLoadingUid(null);
@@ -95,7 +79,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
       const idToken = await cred.user.getIdToken();
       setAuthToken(idToken, null);
       const meRes = await apiRequest<{ user: UserProfile }>('/api/auth/me');
-      onAuthenticated(meRes.user, idToken);
+      await onAuthenticated(meRes.user, idToken);
     } catch (err: any) {
       setError(err.message || 'Autentikasi Google dibatalkan atau belum berhasil.');
     } finally {
@@ -114,9 +98,9 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
         }}
       />
 
-      <div className="w-full max-w-[960px] relative z-10 grid grid-cols-1 lg:grid-cols-12 bg-white rounded-2xl shadow-2xl border border-slate-800/20 overflow-hidden">
+      <div className={`w-full ${hasDemoAccounts ? 'max-w-[960px] lg:grid-cols-12' : 'max-w-[560px]'} relative z-10 grid grid-cols-1 bg-white rounded-2xl shadow-2xl border border-slate-800/20 overflow-hidden`}>
         {/* Left Column: Sleek Login Form (7 cols on lg) */}
-        <div className="lg:col-span-7 p-7 sm:p-10 flex flex-col justify-between bg-white">
+        <div className={`${hasDemoAccounts ? 'lg:col-span-7' : ''} p-7 sm:p-10 flex flex-col justify-between bg-white`}>
           <div>
             {/* Brand Header */}
             <div className="flex items-center gap-3 mb-8">
@@ -142,13 +126,13 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
             </div>
 
             {error && (
-              <div className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+              <div role="alert" className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
                 {error}
               </div>
             )}
 
             {/* Main Credential Form */}
-            <form onSubmit={handleCredentialLogin} className="space-y-4">
+            <form onSubmit={e => { e.preventDefault(); login(); }} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Email Pengguna
@@ -233,6 +217,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
             </button>
           </div>
 
+          <div className="mt-3 text-blue-800"><InstallApp /></div>
           {/* Footer Note */}
           <div className="mt-8 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
             <span>Penomoran Otomatis & Anti-Duplikat</span>
@@ -242,7 +227,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
         </div>
 
         {/* Right Column: 1-Click Quick Role Switcher (5 cols on lg) */}
-        <div className="lg:col-span-5 bg-slate-900 text-white p-7 sm:p-8 flex flex-col justify-between border-t lg:border-t-0 lg:border-l border-slate-800">
+        {hasDemoAccounts && <div className="lg:col-span-5 bg-slate-900 text-white p-7 sm:p-8 flex flex-col justify-between border-t lg:border-t-0 lg:border-l border-slate-800">
           <div>
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-blue-400">
@@ -297,7 +282,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
                       disabled={loading}
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleInstantLogin(acc);
+                        login(acc);
                       }}
                       className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         isSelected
@@ -326,7 +311,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
               Mendukung 4 level hak akses: Super Admin, Admin HRD/GA, Staff, dan Auditor.
             </span>
           </div>
-        </div>
+        </div>}
       </div>
     </div>
   );

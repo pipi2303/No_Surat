@@ -5,6 +5,7 @@
 
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Building2,
@@ -25,6 +26,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { InstallApp } from './components/InstallApp.tsx';
+import { FormGuard, usePageGuard } from './lib/formGuard.ts';
 import { apiRequest, getAuthToken, setAuthToken } from './lib/api.ts';
 import {
   CompanySettings,
@@ -94,23 +97,28 @@ export default function App() {
   // Detail Modal, Global Search & Toast State
   const [selectedLetterId, setSelectedLetterId] = useState<number | null>(null);
   const [globalSearchQuery, setGlobalSearchQuery] = useState<string>('');
-  const [globalSearchTrigger, setGlobalSearchTrigger] = useState<number>(0);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [dashboardRefreshTrigger, setDashboardRefreshTrigger] = useState(0);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage((curr) => (curr === msg ? null : curr));
-    }, 4500);
+  const [archiveNavigation, setArchiveNavigation] = useState<number>(0);
+  const guard = usePageGuard();
+  const [toast, setToast] = useState<{ message: string; kind: 'success' | 'warning' | 'error' } | null>(null);
+  const [dataRevision, setDataRevision] = useState(0);
+  const showToast = (message: string, kind: 'success' | 'warning' | 'error' = 'success') => {
+    setToast({ message, kind });
   };
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), toast.kind === 'success' ? 4500 : 9000);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   const loadMasterAndProfile = async () => {
+    const token = getAuthToken();
     try {
-      const demoRes = await apiRequest<{ accounts: DemoAccount[] }>('/api/auth/demo-accounts');
+      const demoRes = await apiRequest<{ accounts: DemoAccount[] }>('/api/auth/demo-accounts')
+        .catch(() => ({ accounts: [] }));
       setDemoAccounts(demoRes.accounts);
 
-      if (!getAuthToken()) {
+      if (token !== getAuthToken()) return false;
+      if (!token) {
         setIsAuthenticated(false);
         setInitializing(false);
         return;
@@ -128,6 +136,7 @@ export default function App() {
         }>('/api/master-bundle'),
       ]);
 
+      if (token !== getAuthToken()) return false;
       setCurrentUser(meRes.user);
       setDepartments(masterRes.departments);
       setLetterTypes(masterRes.letterTypes);
@@ -136,9 +145,12 @@ export default function App() {
       setNumberingCounters(masterRes.numberingCounters);
       setCompanySettings(masterRes.companySettings);
       setIsAuthenticated(true);
-    } catch (err) {
-      console.error('Initialization failed:', err);
-      setIsAuthenticated(false);
+      return true;
+    } catch {
+      if (token === getAuthToken() && isAuthenticated) {
+        showToast('Data terbaru gagal dimuat. Muat ulang sebelum melanjutkan.', 'warning');
+      }
+      return false;
     } finally {
       setInitializing(false);
     }
@@ -149,38 +161,44 @@ export default function App() {
   }, []);
 
   const handleInstantRoleSwitch = async (uid: string) => {
+    if (!guard.canLeave()) return;
     try {
       const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/switch-demo', {
         method: 'POST',
         body: JSON.stringify({ uid }),
       });
-      setAuthToken(res.token, uid);
-      const meRes = await apiRequest<{ user: UserProfile }>('/api/auth/me');
-      setCurrentUser(meRes.user);
+      const previousToken = getAuthToken();
+      setAuthToken(res.token, null);
+      if (!await loadMasterAndProfile()) {
+        setAuthToken(previousToken, null);
+        showToast('Profil gagal dimuat. Akun sebelumnya tetap aktif.', 'error');
+        return;
+      }
+      guard.saved();
+      setSelectedLetterId(null);
+      setGlobalSearchQuery('');
+      setArchiveNavigation(c => c + 1);
+      setActivePage('DASHBOARD');
+      setDataRevision(c => c + 1);
       showToast(
-        `Sesi beralih ke: ${meRes.user.name} (${ROLE_LABELS[meRes.user.roleCode]})`
+        `Sesi beralih ke: ${res.user.name} (${ROLE_LABELS[res.user.roleCode]})`
       );
-      if (meRes.user.roleCode === 'AUDITOR' && activePage === 'CREATE_LETTER') {
-        setActivePage('DASHBOARD');
-      }
-      if (
-        meRes.user.roleCode === 'STAFF' &&
-        (activePage === 'AUDIT_TRAIL' || activePage === 'USER_MANAGEMENT')
-      ) {
-        setActivePage('DASHBOARD');
-      }
     } catch (err: any) {
-      showToast(err.message || 'Gagal beralih akun role.');
+      showToast(err.message || 'Gagal beralih akun role.', 'error');
     }
   };
 
   const handleLogout = async () => {
+    if (!guard.canLeave()) return;
+    guard.saved();
     try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
       // ignore
     }
     setAuthToken(null, null);
+    setSelectedLetterId(null);
+    setActivePage('DASHBOARD');
     setCurrentUser(null);
     setIsAuthenticated(false);
   };
@@ -210,9 +228,10 @@ export default function App() {
         companyName={companySettings?.companyName || 'PT Nusantara Teknologi Mandiri'}
         onAuthenticated={async (user, token) => {
           setAuthToken(token, null);
-          setCurrentUser(user);
-          setIsAuthenticated(true);
-          await loadMasterAndProfile();
+          if (!await loadMasterAndProfile()) {
+            setAuthToken(null, null);
+            throw new Error('Profil atau data master gagal dimuat. Silakan masuk kembali.');
+          }
           showToast(`Selamat datang kembali, ${user.name}.`);
         }}
       />
@@ -224,21 +243,36 @@ export default function App() {
   const canViewAudit = role === 'SUPER_ADMIN' || role === 'ADMIN_GA_HRD' || role === 'AUDITOR';
   const canManageUsers = role === 'SUPER_ADMIN' || role === 'ADMIN_GA_HRD';
 
-  const navigateTo = (page: NavPage) => {
+  const navigateTo = (page: NavPage, query = '', saved = false) => {
+    if (!saved && !guard.canLeave()) return false;
+    guard.saved();
+    setGlobalSearchQuery(query);
+    setArchiveNavigation(c => c + 1);
     setActivePage(page);
     setMobileMenuOpen(false);
+    return true;
+  };
+
+  const openMaster = (tab: typeof masterSubTab) => {
+    if (activePage === 'MASTER_DATA' && masterSubTab === tab) {
+      setMobileMenuOpen(false);
+      return;
+    }
+    if (navigateTo('MASTER_DATA')) setMasterSubTab(tab);
   };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row text-slate-900">
       {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-md bg-slate-900 text-white px-4 py-3 rounded-xl shadow-lg border border-slate-700 flex items-center gap-3 text-xs font-medium no-print">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="flex-1">{toastMessage}</span>
+      {toast && (
+        <div role={toast.kind === 'success' ? 'status' : 'alert'} className="fixed bottom-5 right-5 z-[60] max-w-md bg-slate-900 text-white px-4 py-3 rounded-xl shadow-lg border border-slate-700 flex items-center gap-3 text-xs font-medium no-print">
+          {toast.kind === 'success' ? <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            : <AlertTriangle className={toast.kind === 'error' ? 'w-4 text-red-400' : 'w-4 text-amber-400'} />}
+          <span className="flex-1">{toast.message}</span>
           <button
             type="button"
-            onClick={() => setToastMessage(null)}
+            aria-label="Tutup pemberitahuan"
+            onClick={() => setToast(null)}
             className="text-slate-400 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -247,7 +281,7 @@ export default function App() {
       )}
 
       {/* Left Sidebar Navigation (268px Desktop, Drawer on Mobile) */}
-      <aside
+      <aside inert={selectedLetterId !== null}
         className={`fixed inset-y-0 left-0 z-40 w-[268px] bg-slate-900 text-slate-300 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 no-print ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -393,8 +427,7 @@ export default function App() {
                     key={m.sub}
                     type="button"
                     onClick={() => {
-                      setMasterSubTab(m.sub as any);
-                      navigateTo('MASTER_DATA');
+                      openMaster(m.sub as typeof masterSubTab);
                     }}
                     className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors cursor-pointer ${
                       active
@@ -482,6 +515,7 @@ export default function App() {
             </div>
           </div>
 
+          <div className="text-blue-200"><InstallApp /></div>
           <button
             type="button"
             onClick={handleLogout}
@@ -494,7 +528,7 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div inert={selectedLetterId !== null} className="flex-1 flex flex-col min-w-0">
         {/* Top Enterprise Header */}
         <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex flex-wrap lg:flex-nowrap items-center justify-between gap-3 sm:gap-4 no-print">
           <div className="flex items-center gap-3 min-w-0 shrink-0">
@@ -518,26 +552,21 @@ export default function App() {
           {/* Center Zone: Global Search Bar Across All Categories */}
           <div className="order-3 lg:order-2 w-full lg:w-auto lg:flex-1 flex justify-center">
             <GlobalSearchBar
+              key={archiveNavigation}
               onSelectLetter={(id) => setSelectedLetterId(id)}
               onViewAllResults={(query, category) => {
-                setGlobalSearchQuery(query);
-                setGlobalSearchTrigger((c) => c + 1);
-                if (category === 'OUTGOING') {
-                  navigateTo('LETTERS_OUTGOING');
-                } else if (category === 'INCOMING') {
-                  navigateTo('LETTERS_INCOMING');
-                } else if (category === 'INTERNAL') {
-                  navigateTo('LETTERS_INTERNAL');
-                } else {
-                  navigateTo('LETTERS_ALL');
-                }
+                const pages = {
+                  ALL: 'LETTERS_ALL', OUTGOING: 'LETTERS_OUTGOING',
+                  INCOMING: 'LETTERS_INCOMING', INTERNAL: 'LETTERS_INTERNAL',
+                } as const;
+                navigateTo(pages[category], query);
               }}
             />
           </div>
 
           {/* Right Zone: Instant Role Switcher & Primary Action */}
           <div className="order-2 lg:order-3 flex items-center gap-3 shrink-0">
-            <div className="hidden sm:flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1">
+            {demoAccounts.length > 0 && <div className="hidden sm:flex items-center gap-2 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1">
               <span className="text-[11px] font-medium text-slate-500">Simulasi Role:</span>
               <select
                 value={currentUser.uid}
@@ -550,7 +579,7 @@ export default function App() {
                   </option>
                 ))}
               </select>
-            </div>
+            </div>}
 
             {canCreateLetter && (
               <button
@@ -569,10 +598,12 @@ export default function App() {
         </header>
 
         {/* Main Workspace Viewport */}
+        <FormGuard.Provider value={guard}>
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {activePage === 'DASHBOARD' && (
             <DashboardView
-              key={dashboardRefreshTrigger}
+              canCreate={canCreateLetter}
+              key={dataRevision}
               departments={departments}
               onSelectLetter={(id) => setSelectedLetterId(id)}
               onNavigateCreate={(cat) => {
@@ -602,7 +633,8 @@ export default function App() {
                   : 'ALL'
               }
               externalSearchQuery={globalSearchQuery}
-              externalSearchTrigger={globalSearchTrigger}
+              key={archiveNavigation}
+              dataRevision={dataRevision}
               departments={departments}
               letterTypes={letterTypes}
               classifications={classifications}
@@ -615,16 +647,16 @@ export default function App() {
             />
           )}
 
-          {activePage === 'CREATE_LETTER' && (
-            <LetterFormView
+          {activePage === 'CREATE_LETTER' && canCreateLetter && (
+            <LetterFormView key={archiveNavigation}
               defaultCategory={defaultCreateCategory}
               departments={departments}
               letterTypes={letterTypes}
               classifications={classifications}
               numberingRules={numberingRules}
               userDepartmentId={currentUser.departmentId}
-              onSuccess={(created, msg) => {
-                showToast(msg);
+              onSuccess={(created, msg, warning) => {
+                showToast(msg, warning ? 'warning' : 'success');
                 loadMasterAndProfile();
                 setSelectedLetterId(created.id);
                 navigateTo(
@@ -632,7 +664,7 @@ export default function App() {
                     ? 'LETTERS_OUTGOING'
                     : created.category === 'INCOMING'
                     ? 'LETTERS_INCOMING'
-                    : 'LETTERS_INTERNAL'
+                    : 'LETTERS_INTERNAL', '', true
                 );
               }}
               onCancel={() => navigateTo('LETTERS_ALL')}
@@ -640,9 +672,9 @@ export default function App() {
           )}
 
           {activePage === 'MASTER_DATA' && (
-            <MasterDataView
+            <MasterDataView key={masterSubTab}
               activeSubTab={masterSubTab}
-              onChangeSubTab={setMasterSubTab}
+              onChangeSubTab={openMaster}
               departments={departments}
               letterTypes={letterTypes}
               classifications={classifications}
@@ -651,6 +683,7 @@ export default function App() {
               companySettings={companySettings}
               userRole={role}
               onRefreshMaster={(msg) => {
+                guard.saved();
                 loadMasterAndProfile();
                 if (msg) showToast(msg);
               }}
@@ -659,6 +692,7 @@ export default function App() {
 
           {activePage === 'REPORTS' && (
             <ReportsView
+              dataRevision={dataRevision}
               departments={departments}
               letterTypes={letterTypes}
               companySettings={companySettings}
@@ -676,7 +710,7 @@ export default function App() {
           )}
 
           {activePage === 'USER_MANAGEMENT' && (
-            <AuditAndSystemView
+            <AuditAndSystemView key={archiveNavigation}
               mode="USERS"
               departments={departments}
               userRole={role}
@@ -710,6 +744,7 @@ export default function App() {
             </div>
           )}
         </main>
+        </FormGuard.Provider>
       </div>
 
       {/* Letter Detail, Print & Archive Modal */}
@@ -722,10 +757,10 @@ export default function App() {
           letterTypes={letterTypes}
           classifications={classifications}
           onClose={() => setSelectedLetterId(null)}
-          onUpdated={(msg) => {
-            showToast(msg);
+          onUpdated={(msg, warning) => {
+            showToast(msg, warning ? 'warning' : 'success');
             loadMasterAndProfile();
-            setDashboardRefreshTrigger((c) => c + 1);
+            setDataRevision((c) => c + 1);
           }}
         />
       )}

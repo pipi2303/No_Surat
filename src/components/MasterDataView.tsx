@@ -1,3 +1,4 @@
+import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useState } from 'react';
 import {
   Building2,
@@ -49,6 +50,14 @@ export function MasterDataView({
   const canEdit = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN_GA_HRD';
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const guard = useFormGuard(saving);
+  const replaceForm = () => {
+    if (!guard.canLeave()) return false;
+    guard.saved();
+    setError(null);
+    return true;
+  };
 
   // Department Form State
   const [editingDeptId, setEditingDeptId] = useState<number | null>(null);
@@ -290,7 +299,7 @@ export function MasterDataView({
   };
 
   return (
-    <div className="space-y-6">
+    <div inert={saving} onChangeCapture={guard.mark} className="space-y-6">
       {/* Sub-navigation Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
@@ -318,7 +327,6 @@ export function MasterDataView({
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  setError(null);
                   onChangeSubTab(tab.id as any);
                 }}
                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
@@ -336,7 +344,7 @@ export function MasterDataView({
       </div>
 
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">
+        <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">
           {error}
         </div>
       )}
@@ -411,10 +419,12 @@ export function MasterDataView({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!replaceForm()) return;
                       setEditingDeptId(null);
                       setDeptCode('');
                       setDeptName('');
                       setDeptDesc('');
+                      setDeptActive(true);
                     }}
                     className="py-2 px-3 bg-slate-100 text-slate-700 text-xs rounded-lg cursor-pointer"
                   >
@@ -458,6 +468,7 @@ export function MasterDataView({
                         <button
                           type="button"
                           onClick={() => {
+                            if (!replaceForm()) return;
                             setEditingDeptId(d.id);
                             setDeptCode(d.code);
                             setDeptName(d.name);
@@ -573,10 +584,13 @@ export function MasterDataView({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!replaceForm()) return;
                       setEditingTypeId(null);
                       setTypeCode('');
                       setTypeName('');
                       setTypeDesc('');
+                      setTypeActive(true);
+                      setTypeCats(['OUTGOING', 'INTERNAL']);
                     }}
                     className="py-2 px-3 bg-slate-100 text-slate-700 text-xs rounded-lg cursor-pointer"
                   >
@@ -623,6 +637,7 @@ export function MasterDataView({
                         <button
                           type="button"
                           onClick={() => {
+                            if (!replaceForm()) return;
                             setEditingTypeId(t.id);
                             setTypeCode(t.code);
                             setTypeName(t.name);
@@ -747,6 +762,7 @@ export function MasterDataView({
                         <button
                           type="button"
                           onClick={() => {
+                            if (!replaceForm()) return;
                             setEditingClassId(c.id);
                             setClassCode(c.code);
                             setClassName(c.name);
@@ -832,7 +848,10 @@ export function MasterDataView({
                       <button
                         key={tok}
                         type="button"
-                        onClick={() => setRuleTemplate((prev) => `${prev}${ruleSeparator}${tok}`)}
+                        onClick={() => {
+                          guard.mark();
+                          setRuleTemplate(prev => `${prev}${ruleSeparator}${tok}`);
+                        }}
                         className="px-2 py-1 text-[11px] font-mono bg-slate-100 hover:bg-slate-200 text-slate-800 rounded cursor-pointer"
                       >
                         +{tok}
@@ -928,6 +947,7 @@ export function MasterDataView({
                     <button
                       type="button"
                       onClick={() => {
+                        if (!replaceForm()) return;
                         setEditingRuleId(null);
                         setRuleName('');
                       }}
@@ -981,6 +1001,7 @@ export function MasterDataView({
                             <button
                               type="button"
                               onClick={() => {
+                                if (!replaceForm()) return;
                                 setEditingRuleId(r.id);
                                 setRuleName(r.name);
                                 setRuleCategory(r.category);

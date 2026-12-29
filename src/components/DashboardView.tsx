@@ -19,6 +19,7 @@ import { AuditLogItem, Department, LetterRecord } from '../types.ts';
 interface DashboardViewProps {
   departments: Department[];
   onSelectLetter: (letterId: number) => void;
+  canCreate: boolean;
   onNavigateCreate: (defaultCategory?: 'OUTGOING' | 'INCOMING' | 'INTERNAL') => void;
   onNavigateCategory: (cat: 'OUTGOING' | 'INCOMING' | 'INTERNAL') => void;
 }
@@ -70,6 +71,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 export function DashboardView({
   departments,
   onSelectLetter,
+  canCreate,
   onNavigateCreate,
   onNavigateCategory,
 }: DashboardViewProps) {
@@ -178,19 +180,19 @@ export function DashboardView({
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
-          <button
+          {canCreate && <button
             type="button"
             onClick={() => onNavigateCreate('OUTGOING')}
             className="flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <FilePlus2 className="w-3.5 h-3.5" />
             <span>Registrasi Surat Baru</span>
-          </button>
+          </button>}
         </div>
       </div>
 
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
+        <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700">
           {error}
         </div>
       )}
