@@ -1077,7 +1077,7 @@ app.post('/api/numbering/preview', requireAuth, permits('letter:create'), requir
     }
 
     if (!currentTenant().features[parsed.data.category]) return res.status(403).json({ error: 'Kategori ini hanya untuk baca arsip.' });
-    const preview = await previewLetterNumber(parsed.data);
+    const preview = await previewLetterNumber(parsed.data, req.authUser!.roleCode);
     res.json(preview);
   } catch (error: any) {
     res.status(400).json({ error: publicMessage(error, 'Gagal menghitung pratinjau nomor surat.') });
@@ -1235,7 +1235,9 @@ app.post(
   async (req: AuthRequest, res) => {
     try {
       const letterId = Number(req.params.id);
-      const numberingRuleId = req.body.numberingRuleId ? Number(req.body.numberingRuleId) : undefined;
+      const rule = z.number().int().positive().optional().safeParse(req.body?.numberingRuleId);
+      if (!rule.success) return res.status(400).json({ error: 'Aturan penomoran tidak valid.' });
+      const numberingRuleId = rule.data;
       const updated = await publishDraftLetter({
         restrictedDepartment: req.authUser!.roleCode === 'STAFF' ? req.authUser!.departmentId! : undefined,
         letterId,
@@ -1260,7 +1262,7 @@ app.post(
     try {
       const letterId = Number(req.params.id);
       const schema = z.object({
-        reason: z.string().min(10, 'Alasan pembatalan wajib diisi minimal 10 karakter untuk keperluan audit.'),
+        reason: z.string().trim().min(10, 'Alasan pembatalan wajib diisi minimal 10 karakter untuk keperluan audit.'),
       });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -1453,6 +1455,7 @@ app.get('/api/reports', requireAuth, permits('report:view'), requireFeature('rep
       dateFrom: req.query.dateFrom as string | undefined,
       dateTo: req.query.dateTo as string | undefined,
       report: true,
+      compact: req.query.compact === '1',
     });
 
     // Group user registration activity

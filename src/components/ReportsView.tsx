@@ -1,5 +1,5 @@
 import { useFeatures } from '../lib/featureContext.ts';
-import { categories, groupLetters, toCSV } from '../lib/reportRows.ts';
+import { agendaRows, categories, groupLetters, toCSV, type ReportLetter } from '../lib/reportRows.ts';
 import { officeYear } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
 import { reportSheet } from '../lib/excelReport.ts';
@@ -13,7 +13,6 @@ import { apiRequest } from '../lib/api.ts';
 import {
   CompanySettings,
   Department,
-  LetterRecord,
   LetterType,
 } from '../types.ts';
 
@@ -70,7 +69,7 @@ export function ReportsView({
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
-  const [letters, setLetters] = useState<LetterRecord[]>([]);
+  const [letters, setLetters] = useState<ReportLetter[]>([]);
   const [userActivity, setUserActivity] = useState<
     Array<{
       userUid: string;
@@ -96,7 +95,7 @@ export function ReportsView({
     setError('');
     setLoading(true);
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({compact:'1'});
       if (category !== 'ALL') params.set('category', category);
       if (departmentId) params.set('departmentId', departmentId);
       if (letterTypeId) params.set('letterTypeId', letterTypeId);
@@ -108,7 +107,7 @@ export function ReportsView({
       }
 
       const res = await apiRequest<{
-        letters: LetterRecord[];
+        letters: ReportLetter[];
         userActivity: typeof userActivity;
       }>(`/api/reports?${params.toString()}`, { signal });
       if (signal.aborted) return;
@@ -141,35 +140,7 @@ export function ReportsView({
   }, [letters, reportTab, userActivity, annual]);
 
   const buildExportRows = () => summary ??
-    letters.map((l, idx) => ({
-      No: idx + 1,
-      'ID Registrasi': l.letterCode,
-      'Nomor Surat Resmi': l.officialNumber || '[DRAFT]',
-      'Nomor Asli Pengirim (Surat Masuk)': l.externalOriginalNumber || '-',
-      Kategori:
-        l.category === 'OUTGOING'
-          ? 'Surat Keluar'
-          : l.category === 'INCOMING'
-          ? 'Surat Masuk'
-          : 'Surat Internal',
-      'Status Administratif':
-        l.status === 'REGISTERED'
-          ? 'Terdaftar'
-          : l.status === 'DRAFT'
-          ? 'Draft'
-          : 'Dibatalkan',
-      Departemen: l.department ? `${l.department.code} - ${l.department.name}` : '-',
-      'Jenis Surat': l.letterType ? `${l.letterType.code} - ${l.letterType.name}` : '-',
-      Klasifikasi: l.classification?.code || '-',
-      'Tanggal Surat': l.letterDate,
-      'Tanggal Registrasi': l.registrationDate,
-      Perihal: l.subject,
-      Pengirim: l.sender,
-      Penerima: l.recipient,
-      Tujuan: l.destination,
-      'Pencatat': l.createdByName,
-      'Alasan Pembatalan': l.cancellationReason || '-',
-    }));
+    agendaRows(letters);
 
   const exportName = reportTab === 'MONTHLY_RECAP' && annual ? 'yearly_recap' : reportTab.toLowerCase();
   const handleExportCSV = () => {

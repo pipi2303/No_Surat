@@ -1,0 +1,8 @@
+# /etc/cron.d/nosurat — host local time
+PATH=/usr/local/bin:/usr/bin:/bin
+BACKUP_ROOT=/mnt/nosurat-backups
+APP_CONTAINER=nosurat_app
+DB_CONTAINER=nosurat_db
+APP_PORT=8080
+15 2 * * * root mountpoint -q "$BACKUP_ROOT" && python3 /opt/No_Surat/ops/operations.py backup >>/var/log/nosurat-backup.log || echo 'No Surat backup or recovery failed'
+*/5 * * * * root mountpoint -q "$BACKUP_ROOT" && python3 /opt/No_Surat/ops/operations.py monitor >>/var/log/nosurat-monitor.log || echo 'No Surat health, disk or backup alert'

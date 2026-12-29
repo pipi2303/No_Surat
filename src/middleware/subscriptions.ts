@@ -89,7 +89,8 @@ async function settings(req: AuthRequest, res: import('express').Response, next:
         description: 'Pengaturan fitur dan kuota diperbarui untuk ' + slug,
         beforeValue: before, afterValue: policy,
       }, tx);
-      const usage = Object.fromEntries(await Promise.all(quotas.map(async k => [k, await used(tx, k)])));
+      const usage: Partial<Record<typeof quotas[number], number>> = {};
+      for (const key of quotas) usage[key] = await used(tx, key);
       return { slug, revision: version, policy, usage };
     });
     res.json(result);

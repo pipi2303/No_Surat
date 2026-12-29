@@ -835,20 +835,10 @@ export async function previewLetterNumber(params: {
   classificationId: number;
   letterDate: string;
   numberingRuleId?: number;
-}) {
+}, role: string) {
   try {
-
-    const [dept] = await db.select().from(departments).where(eq(departments.id, params.departmentId));
-    const [lType] = await db.select().from(letterTypes).where(eq(letterTypes.id, params.letterTypeId));
-    const [lClass] = await db
-      .select()
-      .from(letterClassifications)
-      .where(eq(letterClassifications.id, params.classificationId));
+    const { dept, lType, lClass } = await db.transaction(tx => activeReferences(tx, params, role));
     const [comp] = await db.select().from(companySettings);
-
-    if (!dept || !lType) {
-      throw new PublicError('Departemen atau Jenis Surat tidak ditemukan.');
-    }
 
     const rule = await selectRule(db, params.category, params.letterDate, params.numberingRuleId);
     const { year, month } = parseLetterDateParts(params.letterDate);
@@ -889,8 +879,8 @@ export async function previewLetterNumber(params: {
       components,
     };
   } catch (error) {
-    console.error('Failed to preview letter number:', process.env.NODE_ENV === 'production' ? undefined : error);
     if (error instanceof PublicError) throw error;
+    console.error('Failed to preview letter number:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal membuat pratinjau nomor surat.',
       { cause: error }
@@ -906,6 +896,25 @@ export function visibleClassificationFilter() {
 }
 
 export class DuplicateRequestError extends PublicError {}
+
+// Keep master data stable until the registration and audit event commit.
+async function activeReferences(tx: Reader, data: {
+  category: string; departmentId: number; letterTypeId: number; classificationId: number;
+}, role: string) {
+  const [dept] = await tx.select().from(departments)
+    .where(eq(departments.id, data.departmentId)).for('share');
+  const [lType] = await tx.select().from(letterTypes)
+    .where(eq(letterTypes.id, data.letterTypeId)).for('share');
+  const [lClass] = await tx.select().from(letterClassifications)
+    .where(eq(letterClassifications.id, data.classificationId)).for('share');
+  if (!dept?.isActive || !lType?.isActive || !lClass?.isActive)
+    throw new PublicError('Departemen, jenis surat, atau klasifikasi tidak ditemukan atau sudah nonaktif.');
+  if (!lType.allowedCategories.split(',').includes(data.category))
+    throw new PublicError('Jenis surat tidak sesuai dengan kategori surat.');
+  if (role === 'STAFF' && !visibleLevels.includes(lClass.confidentialityLevel))
+    throw new PublicError('Klasifikasi surat tidak dapat diakses.');
+  return { dept, lType, lClass };
+}
 
 export async function createOrRegisterLetter(params: {
   requestKey?: string;
@@ -947,26 +956,11 @@ export async function createOrRegisterLetter(params: {
         }
       }
       await checkWrite(tx, params.category, params.mode === 'REGISTER' ? 'registrations' : undefined);
-      const [dept] = await tx
-        .select()
-        .from(departments)
-        .where(eq(departments.id, params.departmentId));
-      const [lType] = await tx
-        .select()
-        .from(letterTypes)
-        .where(eq(letterTypes.id, params.letterTypeId));
-      const [lClass] = await tx
-        .select()
-        .from(letterClassifications)
-        .where(eq(letterClassifications.id, params.classificationId));
+      const { dept, lType, lClass } = await activeReferences(tx, params, params.userRole);
       const [comp] = await tx.select().from(companySettings);
 
-      if (!dept || !lType || !lClass) {
-        throw new PublicError('Data Departemen, Jenis Surat, atau Klasifikasi tidak valid.');
-      }
-
       const { year, month } = parseLetterDateParts(params.letterDate);
-      const randomSuffix = String(crypto.randomInt(100000, 1000000));
+      const randomSuffix = crypto.randomBytes(9).toString('base64url');
       const letterCode = `REG-${year}${String(month).padStart(2, '0')}-${randomSuffix}`;
 
       let officialNumber: string | null = null;
@@ -1082,8 +1076,8 @@ export async function createOrRegisterLetter(params: {
   } catch (error) {
     if (error instanceof DuplicateRequestError) throw error;
     if (error instanceof PlanError) throw error;
-    console.error('Transaction failed in createOrRegisterLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
     if (error instanceof PublicError) throw error;
+    console.error('Transaction failed in createOrRegisterLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menyimpan atau menerbitkan surat.',
       { cause: error }
@@ -1114,23 +1108,9 @@ export async function publishDraftLetter(params: {
         throw new PublicError('Hanya surat berstatus Draft yang dapat diterbitkan nomor resminya.');
       }
 
-      const [dept] = await tx
-        .select()
-        .from(departments)
-        .where(eq(departments.id, existing.departmentId));
-      const [lType] = await tx
-        .select()
-        .from(letterTypes)
-        .where(eq(letterTypes.id, existing.letterTypeId));
-      const [lClass] = await tx
-        .select()
-        .from(letterClassifications)
-        .where(eq(letterClassifications.id, existing.classificationId));
+      const { dept, lType, lClass } = await activeReferences(tx, existing, params.userRole);
       const [comp] = await tx.select().from(companySettings);
 
-      if (params.userRole === 'STAFF' && !visibleLevels.includes(lClass.confidentialityLevel)) {
-        throw new PublicError('Klasifikasi surat tidak dapat diakses.');
-      }
       validatePublication(existing);
       const rule = await selectRule(tx, existing.category, existing.letterDate, params.numberingRuleId, existing.numberingRuleId);
       const { year, month } = parseLetterDateParts(existing.letterDate);
@@ -1213,8 +1193,8 @@ export async function publishDraftLetter(params: {
     });
   } catch (error) {
     if (error instanceof PlanError) throw error;
-    console.error('Transaction failed in publishDraftLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
     if (error instanceof PublicError) throw error;
+    console.error('Transaction failed in publishDraftLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menerbitkan nomor surat dari draft.',
       { cause: error }
@@ -1273,6 +1253,14 @@ export async function updateLetterDetails(params: {
       }
 
       if (existing.status === 'DRAFT') {
+        const departmentId = params.departmentId ?? existing.departmentId;
+        if (params.userRole === 'STAFF' && departmentId !== params.restrictedDepartment)
+          throw new PublicError('Departemen surat di luar hak akses Anda.');
+        await activeReferences(tx, {
+          category: existing.category, departmentId,
+          letterTypeId: params.letterTypeId ?? existing.letterTypeId,
+          classificationId: params.classificationId ?? existing.classificationId,
+        }, params.userRole);
         if (params.letterDate) updateData.letterDate = params.letterDate;
         if (params.departmentId) updateData.departmentId = params.departmentId;
         if (params.letterTypeId) updateData.letterTypeId = params.letterTypeId;
@@ -1305,8 +1293,8 @@ export async function updateLetterDetails(params: {
     });
   } catch (error) {
     if (error instanceof PlanError) throw error;
-    console.error('Failed to update letter details:', process.env.NODE_ENV === 'production' ? undefined : error);
     if (error instanceof PublicError) throw error;
+    console.error('Failed to update letter details:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal memperbarui data surat.',
       { cause: error }
@@ -1365,8 +1353,8 @@ export async function cancelLetter(params: {
     });
   } catch (error) {
     if (error instanceof PlanError) throw error;
-    console.error('Failed to cancel letter:', process.env.NODE_ENV === 'production' ? undefined : error);
     if (error instanceof PublicError) throw error;
+    console.error('Failed to cancel letter:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal membatalkan surat.',
       { cause: error }
@@ -1374,9 +1362,24 @@ export async function cancelLetter(params: {
   }
 }
 
+// ISO dates are stored as text. A bounded range can use the tenant/date index.
+function dateConditions(year?: string, month?: string) {
+  const validMonth = month && /^(0[1-9]|1[0-2])$/.test(month);
+  if (year && /^\d{4}$/.test(year)) {
+    const prefix = validMonth ? year + '-' + month : year;
+    return [gte(letters.letterDate, prefix + (validMonth ? '-01' : '-01-01')),
+            lte(letters.letterDate, prefix + (validMonth ? '-31' : '-12-31'))];
+  }
+  return [
+    year && year !== 'ALL' ? ilike(letters.letterDate, `${year}-%`) : undefined,
+    validMonth ? ilike(letters.letterDate, `____-${month}-%`) : undefined,
+  ];
+}
+
 export async function queryLetters(filters: {
   restrictedContent?: boolean;
   report?: boolean;
+  compact?: boolean;
   sortField?: 'officialNumber' | 'subject' | 'letterDate';
   sortDir?: 'asc' | 'desc';
   search?: string;
@@ -1407,10 +1410,7 @@ export async function queryLetters(filters: {
     if (filters.status && filters.status !== 'ALL') conditions.push(eq(letters.status, filters.status));
     if (filters.dateFrom) conditions.push(gte(letters.letterDate, filters.dateFrom));
     if (filters.dateTo) conditions.push(lte(letters.letterDate, filters.dateTo));
-    if (filters.month && /^(0[1-9]|1[0-2])$/.test(filters.month)) {
-      conditions.push(ilike(letters.letterDate, `____-${filters.month}-%`));
-    }
-    if (filters.year && filters.year !== 'ALL') conditions.push(ilike(letters.letterDate, `${filters.year}-%`));
+    conditions.push(...dateConditions(filters.year, filters.month));
     if (filters.search?.trim()) {
       const q = `%${filters.search.trim()}%`;
       conditions.push(or(
@@ -1426,38 +1426,53 @@ export async function queryLetters(filters: {
       : filters.sortField === 'officialNumber' ? sql`lower(coalesce(${letters.officialNumber}, ''))`
       : letters.letterDate;
     const direction = filters.sortDir === 'asc' ? asc : desc;
-    const rows = db.select().from(letters).where(where).orderBy(direction(sortColumn), direction(letters.id));
-    const [rawRows, totalResult] = await Promise.all([
-      filters.report ? rows : rows.limit(limit).offset(offset),
-      db.select({ total: count() }).from(letters).where(where),
-    ]);
+    return await db.transaction(async tx => {
+      const rows = tx.select().from(letters).where(where).orderBy(direction(sortColumn), direction(letters.id));
+      const compact = filters.report && filters.compact;
+      const rawRows = compact ? await tx.select({
+        id: letters.id, tenantId: letters.tenantId, letterCode: letters.letterCode,
+        officialNumber: letters.officialNumber, externalOriginalNumber: letters.externalOriginalNumber,
+        status: letters.status, category: letters.category, departmentId: letters.departmentId,
+        letterTypeId: letters.letterTypeId, classificationId: letters.classificationId,
+        letterDate: letters.letterDate, registrationDate: letters.registrationDate, subject: letters.subject,
+        sender: letters.sender, recipient: letters.recipient, destination: letters.destination,
+        createdByUid: letters.createdByUid, createdByName: letters.createdByName,
+        cancellationReason: letters.cancellationReason,
+      }).from(letters).where(where).orderBy(direction(sortColumn), direction(letters.id))
+        : await (filters.report ? rows : rows.limit(limit).offset(offset));
+      const total = filters.report ? rawRows.length :
+        (await tx.select({ total: count() }).from(letters).where(where))[0].total;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      if (!rawRows.length) return { items: [], total, page, limit, totalPages };
 
-    const total = Number(totalResult[0].total);
-    const totalPages = Math.max(1, Math.ceil(total / limit));
+      const allDepts = await tx.select().from(departments);
+      const allTypes = await tx.select().from(letterTypes);
+      const allClass = await tx.select().from(letterClassifications);
+      const files = new Map<number, (typeof letterAttachments.$inferSelect)[]>();
+      if (!filters.report) {
+        const attachments = await tx.select().from(letterAttachments)
+          .where(inArray(letterAttachments.letterId, rawRows.map(r => r.id)));
+        for (const file of attachments) {
+          const group = files.get(file.letterId) ?? [];
+          group.push(file);
+          files.set(file.letterId, group);
+        }
+      }
+      const reference = ({code, name}: {code: string; name: string}) => ({code, name});
+      const deptMap = new Map(allDepts.map(d => [d.id, compact ? reference(d) : d]));
+      const typeMap = new Map(allTypes.map(t => [t.id, compact ? reference(t) : t]));
+      const classMap = new Map(allClass.map(c => [c.id, compact ? {code: c.code} : c]));
 
-    if (rawRows.length === 0) return { items: [], total, page, limit, totalPages };
+      const items = rawRows.map((row) => ({
+        ...row,
+        department: deptMap.get(row.departmentId) || null,
+        letterType: typeMap.get(row.letterTypeId) || null,
+        classification: classMap.get(row.classificationId) || null,
+        attachments: files.get(row.id) ?? [],
+      }));
 
-    // Load reference data + attachments only for the current page
-    const [allDepts, allTypes, allClass, pageAttachments] = await Promise.all([
-      db.select().from(departments),
-      db.select().from(letterTypes),
-      db.select().from(letterClassifications),
-      filters.report ? [] : db.select().from(letterAttachments).where(inArray(letterAttachments.letterId, rawRows.map((r) => r.id))),
-    ]);
-
-    const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
-    const typeMap = Object.fromEntries(allTypes.map((t) => [t.id, t]));
-    const classMap = Object.fromEntries(allClass.map((c) => [c.id, c]));
-
-    const items = rawRows.map((row) => ({
-      ...row,
-      department: deptMap[row.departmentId] || null,
-      letterType: typeMap[row.letterTypeId] || null,
-      classification: classMap[row.classificationId] || null,
-      attachments: pageAttachments.filter((a) => a.letterId === row.id),
-    }));
-
-    return { items, total, page, limit, totalPages };
+      return { items, total, page, limit, totalPages };
+    }, { isolationLevel: 'repeatable read' });
   } catch (error) {
     console.error('Database query failed in queryLetters:', process.env.NODE_ENV === 'production' ? undefined : error);
     throw new Error('Gagal memuat daftar surat dari database.', { cause: error });
@@ -1523,91 +1538,70 @@ export async function getDashboardAnalytics(filters: {
     // Push year + dept filter to SQL — avoids loading all-time data into memory
     const sqlConds = [];
     if (filters.restrictedContent) sqlConds.push(visibleClassificationFilter());
-    if (targetYear !== 'ALL') sqlConds.push(ilike(letters.letterDate, `${targetYear}-%`));
+    sqlConds.push(...dateConditions(targetYear, targetMonth ?? undefined));
+    if (targetMonth && !/^(0[1-9]|1[0-2])$/.test(targetMonth)) sqlConds.push(sql`false`);
     if (filters.departmentId) sqlConds.push(eq(letters.departmentId, filters.departmentId));
-    if (targetMonth) sqlConds.push(ilike(letters.letterDate, `____-${targetMonth}-%`));
-    const whereLetters = sqlConds.length > 0 ? and(...sqlConds) : undefined;
+    const whereLetters = and(...sqlConds);
 
-    const [filteredLetters, allDepts, allTypes, recentAudits] = await Promise.all([
-      db.select().from(letters).where(whereLetters).orderBy(desc(letters.letterDate), desc(letters.id)),
-      db.select().from(departments),
-      db.select().from(letterTypes),
-      filters.restrictedContent || !filters.showAudit ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
-    ]);
+    const { groups, latest, allDepts, allTypes, recentAudits } = await db.transaction(async tx => {
+      const month = sql<string>`substring(${letters.letterDate}, 6, 2)`;
+      const groups = await tx.select({
+        month, departmentId: letters.departmentId, letterTypeId: letters.letterTypeId,
+        status: letters.status, category: letters.category, n: count(),
+      }).from(letters).where(whereLetters)
+        .groupBy(month, letters.departmentId, letters.letterTypeId, letters.status, letters.category);
+      const latest = await tx.select().from(letters).where(whereLetters)
+        .orderBy(desc(letters.letterDate), desc(letters.id)).limit(7);
+      const allDepts = await tx.select().from(departments);
+      const allTypes = await tx.select().from(letterTypes);
+      const recentAudits = filters.restrictedContent || !filters.showAudit ? [] :
+        await tx.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10);
+      return { groups, latest, allDepts, allTypes, recentAudits };
+    }, { isolationLevel: 'repeatable read' });
 
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
     const typeMap = Object.fromEntries(allTypes.map((t) => [t.id, t]));
 
 
-    const totalRegistered = filteredLetters.filter((l) => l.status === 'REGISTERED').length;
-    const totalDraft = filteredLetters.filter((l) => l.status === 'DRAFT').length;
-    const totalCancelled = filteredLetters.filter((l) => l.status === 'CANCELLED').length;
-
-    const outgoingCount = filteredLetters.filter(
-      (l) => l.category === 'OUTGOING' && l.status === 'REGISTERED'
-    ).length;
-    const incomingCount = filteredLetters.filter(
-      (l) => l.category === 'INCOMING' && l.status === 'REGISTERED'
-    ).length;
-    const internalCount = filteredLetters.filter(
-      (l) => l.category === 'INTERNAL' && l.status === 'REGISTERED'
-    ).length;
-
-    // Monthly series (Jan - Dec)
-    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-    const monthlySeries = monthNames.map((label, idx) => {
-      const mStr = String(idx + 1).padStart(2, '0');
-      const inM = filteredLetters.filter((l) => l.letterDate.slice(5, 7) === mStr);
-      return {
-        month: label,
-        monthNumber: mStr,
-        outgoing: inM.filter((l) => l.category === 'OUTGOING').length,
-        incoming: inM.filter((l) => l.category === 'INCOMING').length,
-        internal: inM.filter((l) => l.category === 'INTERNAL').length,
-        total: inM.length,
-      };
-    });
-
-    const byDepartment = allDepts.filter(d => !filters.departmentId || filters.departmentId === d.id).map((d) => {
-      const deptLetters = filteredLetters.filter((l) => l.departmentId === d.id);
-      return {
-        id: d.id,
-        code: d.code,
-        name: d.name,
-        total: deptLetters.length,
-        outgoing: deptLetters.filter((l) => l.category === 'OUTGOING').length,
-        incoming: deptLetters.filter((l) => l.category === 'INCOMING').length,
-        internal: deptLetters.filter((l) => l.category === 'INTERNAL').length,
-        cancelled: deptLetters.filter((l) => l.status === 'CANCELLED').length,
-      };
-    });
-
-    const byType = allTypes.map((t) => {
-      const count = filteredLetters.filter((l) => l.letterTypeId === t.id).length;
-      return {
-        id: t.id,
-        code: t.code,
-        name: t.name,
-        count,
-      };
-    });
-
-    const recentLetters = filteredLetters.slice(0, 7).map((l) => ({
-      ...l,
-      department: deptMap[l.departmentId] || null,
-      letterType: typeMap[l.letterTypeId] || null,
+    const kpis = { totalLetters: 0, totalRegistered: 0, totalDraft: 0, totalCancelled: 0,
+      outgoingCount: 0, incomingCount: 0, internalCount: 0 };
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    const monthlySeries = months.map((month, i) => ({
+      month, monthNumber: String(i + 1).padStart(2, '0'), outgoing: 0, incoming: 0, internal: 0, total: 0,
+    }));
+    const byDepartment = allDepts.filter(d => !filters.departmentId || filters.departmentId === d.id)
+      .map(({id,code,name}) => ({id, code, name, total: 0, outgoing: 0, incoming: 0, internal: 0, cancelled: 0}));
+    const byType = allTypes.map(({id,code,name}) => ({id, code, name, count: 0}));
+    const departmentsById = new Map(byDepartment.map(d => [d.id, d]));
+    const typesById = new Map(byType.map(t => [t.id, t]));
+    for (const { n, departmentId, letterTypeId, category, status, month } of groups) {
+      kpis.totalLetters += n;
+      if (status === 'REGISTERED') {
+        kpis.totalRegistered += n;
+        if (category === 'OUTGOING') kpis.outgoingCount += n;
+        if (category === 'INCOMING') kpis.incomingCount += n;
+        if (category === 'INTERNAL') kpis.internalCount += n;
+      }
+      if (status === 'DRAFT') kpis.totalDraft += n;
+      if (status === 'CANCELLED') kpis.totalCancelled += n;
+      const dept = departmentsById.get(departmentId);
+      const type = typesById.get(letterTypeId);
+      if (type) type.count += n;
+      if (dept && status === 'CANCELLED') dept.cancelled += n;
+      for (const bucket of [dept, monthlySeries[Number(month) - 1]]) {
+        if (!bucket) continue;
+        bucket.total += n;
+        if (category === 'OUTGOING') bucket.outgoing += n;
+        if (category === 'INCOMING') bucket.incoming += n;
+        if (category === 'INTERNAL') bucket.internal += n;
+      }
+    }
+    const recentLetters = latest.map(l => ({
+      ...l, department: deptMap[l.departmentId] || null, letterType: typeMap[l.letterTypeId] || null,
     }));
 
     return {
-      kpis: {
-        totalLetters: filteredLetters.length,
-        totalRegistered,
-        totalDraft,
-        totalCancelled,
-        outgoingCount,
-        incomingCount,
-        internalCount,
-      },
+      kpis,
       monthlySeries,
       byDepartment,
       byType,
@@ -1650,6 +1644,8 @@ export async function ensureInitialAdmin(): Promise<void> {
 
 export async function ensureIndexes(): Promise<void> {
   const indexes = [
+    sql`CREATE INDEX IF NOT EXISTS tenant_letter_order ON letters(tenant_id, letter_date DESC, id DESC)`,
+    sql`CREATE INDEX IF NOT EXISTS tenant_attachment_letter ON letter_attachments(tenant_id, letter_id)`,
     sql`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC)`,
     sql`CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id)`,
     sql`CREATE INDEX IF NOT EXISTS idx_letters_dept_status ON letters(department_id, status)`,
