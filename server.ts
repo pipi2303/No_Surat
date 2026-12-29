@@ -1,3 +1,5 @@
+import { resetMailConfig } from './src/lib/resetMailConfig.ts';
+import { forgotPassword, resetPassword } from './src/middleware/passwordReset.ts';
 import { platform, activateAdmin } from './src/middleware/platform.ts';
 import { subscriptions, isOperator } from './src/middleware/subscriptions.ts';
 import { checkWrite, PlanError, lockPolicy, ensureAdminRemains } from './src/db/limits.ts';
@@ -230,6 +232,13 @@ function clientSession(req: Request, res: Response, token: string) {
   });
   // A stale tab must never act as a newly signed-in account.
   return 'cookie_' + token.slice(8, 24);
+}
+
+for (const action of ['forgot-password', 'reset-password']) {
+  app.post('/api/auth/' + action, (req, res, next) => {
+    if (!checkRateLimit('reset:' + req.ip)) return res.sendStatus(429);
+    next();
+  }, action === 'forgot-password' ? forgotPassword : resetPassword);
 }
 
 app.post('/api/auth/login', async (req, res) => {
@@ -1609,6 +1618,7 @@ app.put(
           .returning();
 
         if (updateFields.passwordHash || !updated.isActive) {
+          await tx.execute(sql`DELETE FROM password_resets WHERE uid = ${updated.uid}`);
           await tx.execute(sql`DELETE FROM login_sessions WHERE uid = ${updated.uid}`);
         }
 
@@ -1882,6 +1892,9 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   validateEnv();
+  if (!resetMailConfig()) {
+    log.warn('Reset email tidak tersedia. Periksa APP_URL dan konfigurasi pengirim email default.');
+  }
   await initStorage();
   await ensureSchema(pool);
   await migrateTenancy(pool);

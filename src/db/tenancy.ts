@@ -149,18 +149,32 @@ export async function migrateTenancy(pool: Pool) {
         INSERT INTO tenant_migrations VALUES (5);
       `);
     }
+    if (!(await c.query('SELECT 1 FROM tenant_migrations WHERE version=6')).rowCount) {
+      await c.query(`
+        CREATE TABLE password_resets (
+          tenant_id integer NOT NULL REFERENCES tenants(id) DEFAULT ${tenantKey},
+          uid text NOT NULL, email text NOT NULL, token_hash text NOT NULL UNIQUE,
+          expires_at timestamptz NOT NULL, PRIMARY KEY (tenant_id,uid),
+          FOREIGN KEY (tenant_id,uid) REFERENCES users(tenant_id,uid) ON DELETE CASCADE
+        );
+        ALTER TABLE password_resets ENABLE ROW LEVEL SECURITY;
+        CREATE POLICY company_scope ON password_resets
+          USING (tenant_id = ${tenantKey}) WITH CHECK (tenant_id = ${tenantKey});
+        INSERT INTO tenant_migrations VALUES (6);
+      `);
+    }
     // Reapply grants after a restore with --no-privileges.
     const sequences = tables.filter(t => !['login_sessions','letter_requests'].includes(t))
       .map(t => t + '_id_seq');
     await c.query(`
       GRANT USAGE ON SCHEMA public TO nosurat_runtime;
       GRANT SELECT ON roles,permissions,tenant_memberships,tenant_features TO nosurat_runtime;
-      GRANT SELECT,INSERT,UPDATE,DELETE ON admin_invitations,${tables.join(',')} TO nosurat_runtime;
+      GRANT SELECT,INSERT,UPDATE,DELETE ON password_resets,admin_invitations,${tables.join(',')} TO nosurat_runtime;
       REVOKE UPDATE,DELETE ON audit_logs FROM nosurat_runtime;
       GRANT USAGE ON SEQUENCE ${sequences.join(',')} TO nosurat_runtime;
     `);
     await c.query('SET LOCAL ROLE nosurat_runtime');
-    const unsafe = await c.query('SELECT t FROM unnest($1::text[]) t WHERE NOT row_security_active(t)', [tables.concat('tenant_features','admin_invitations')]);
+    const unsafe = await c.query('SELECT t FROM unnest($1::text[]) t WHERE NOT row_security_active(t)', [tables.concat('tenant_features','admin_invitations','password_resets')]);
     if (unsafe.rowCount) throw new Error('Isolasi tenant tidak aktif.');
     await c.query('COMMIT');
   } catch (error) {

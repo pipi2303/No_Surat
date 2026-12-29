@@ -37,6 +37,13 @@ services:
       SQL_USER: ${SQL_USER}
       SQL_PASSWORD: ${SQL_PASSWORD}
       GCS_BUCKET: ${GCS_BUCKET:-}
+      APP_URL: ${APP_URL:-}
+      RESET_MAIL_PROVIDER: ${RESET_MAIL_PROVIDER:-gmail}
+      GMAIL_USER: ${GMAIL_USER:-pinus.admin888@gmail.com}
+      GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
+      TENANT_RESET_SMTP: ${TENANT_RESET_SMTP:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESET_EMAIL_FROM: ${RESET_EMAIL_FROM:-}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
     volumes:
       - uploads_data:/app/uploads

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import XLSX from 'xlsx';
+import CFB from 'cfb';
 import { officeDate, officeYear, applicableRules } from '../src/lib/letterDates.ts';
 import { validateAttachment } from '../src/lib/attachmentValidation.ts';
 
@@ -35,7 +35,7 @@ test('attachment signatures, MIME and extension must agree', () => {
 });
 
 test('DOCX must contain Word document and content types, not an arbitrary ZIP', () => {
-  const { utils, write } = XLSX.CFB;
+  const { utils, write } = CFB;
   const doc = utils.cfb_new();
   const validate = () => validateAttachment({
     originalname: 'letter.docx', mimetype: 'application/octet-stream',

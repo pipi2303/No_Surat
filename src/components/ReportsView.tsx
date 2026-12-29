@@ -2,7 +2,7 @@ import { useFeatures } from '../lib/featureContext.ts';
 import { categories, groupLetters, toCSV } from '../lib/reportRows.ts';
 import { officeYear } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
-import * as XLSX from 'xlsx';
+import { reportSheet } from '../lib/excelReport.ts';
 import {
   Download,
   FileSpreadsheet,
@@ -51,11 +51,11 @@ export function ReportsView({
   companySettings,
   onSelectLetter,
 }: ReportsViewProps) {
-  async function authorizeOutput(kind: string, run: () => void) {
+  async function authorizeOutput(kind: string, run: () => void | Promise<void>) {
     setOutputError('');
     try {
       await apiRequest('/api/output/' + kind + '?report=1');
-      run();
+      await run();
     } catch (error) {
       setOutputError(error instanceof Error ? error.message : 'Gagal memproses permintaan.');
     }
@@ -186,12 +186,12 @@ export function ReportsView({
     URL.revokeObjectURL(url);
   };
 
-  const handleExportXLSX = () => {
-    const rows = buildExportRows();
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Laporan Surat');
-    XLSX.writeFile(workbook, `laporan-surat-${exportName}-${year}.xlsx`);
+  const handleExportXLSX = async () => {
+    const sheet = reportSheet(buildExportRows());
+    if (!sheet.length) return;
+    const { default: writeExcelFile } = await import('write-excel-file/browser');
+    await writeExcelFile(sheet, { sheet: 'Laporan Surat' })
+      .toFile(`laporan-surat-${exportName}-${year}.xlsx`);
   };
 
   return (

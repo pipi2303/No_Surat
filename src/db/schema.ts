@@ -27,6 +27,14 @@ export const adminInvitations = pgTable('admin_invitations', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
 }, t => [primaryKey({ columns: [t.tenantId, t.email] })]);
 
+export const passwordResets = pgTable('password_resets', {
+  tenantId: tenantColumn(),
+  uid: text('uid').notNull(),
+  email: text('email').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, t => [primaryKey({ columns: [t.tenantId, t.uid] })]);
+
 // 1. Users table (uses Firebase Auth UID or Demo Account UID as unique identifier)
 export const users = pgTable('users', {
   tenantId: tenantColumn(),

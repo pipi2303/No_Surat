@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
-import XLSX from 'xlsx';
+import CFB from 'cfb';
 
 const mime: Record<string, string> = {
   pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
@@ -55,8 +55,8 @@ function matches(ext: string, data: Buffer) {
     case 'docx': return isDocx(data);
     case 'doc': {
       if (data.subarray(0, 8).toString('hex') !== 'd0cf11e0a1b11ae1') return false;
-      const doc = XLSX.CFB.read(data, { type: 'buffer' });
-      const stream = XLSX.CFB.find(doc, '/WordDocument');
+      const doc = CFB.read(data, { type: 'buffer' });
+      const stream = CFB.find(doc, '/WordDocument');
       return stream?.content?.[0] === 0xec && stream.content[1] === 0xa5;
     }
     default: return false;

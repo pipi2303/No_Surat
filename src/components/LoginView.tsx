@@ -1,19 +1,6 @@
-import { InstallApp } from './InstallApp.tsx';
+import { AuthCard, type AuthMode } from './AuthCard.tsx';
 import React, { useState } from 'react';
-import {
-  ArrowRight,
-  Building2,
-  Check,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  Lock,
-  LogIn,
-  Mail,
-  ShieldCheck,
-  UserCheck,
-} from 'lucide-react';
+import { ArrowRight, Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
 import { apiRequest, setAuthToken, tenantSlug, selectTenant } from '../lib/api.ts';
@@ -41,18 +28,24 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
     const timer = setTimeout(async () => {
       try {
         const res = await fetch('/api/auth/google-enabled', {
-          headers: { 'X-Surat-Tenant': company.trim() || 'main' }, signal: controller.signal,
+          headers: { 'X-Surat-Tenant': company.trim() || 'main' },
+          signal: controller.signal,
         });
         const data = await res.json();
         if (!controller.signal.aborted) setGoogle(res.ok && data.enabled === true);
-      } catch { /* The password form remains available. */ }
+      } catch {
+        /* The password form remains available. */
+      }
     }, 350);
-    return () => { clearTimeout(timer); controller.abort(); };
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [company]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [selectedUid, setSelectedUid] = useState<string>('');
+  const [mode, setMode] = useState<AuthMode>('login');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingUid, setLoadingUid] = useState<string | null>(null);
@@ -60,7 +53,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
   const hasDemoAccounts = demoAccounts.length > 0;
   const demoPassword = 'Demo123!';
   const handleSelectAccountPreset = (account: DemoAccount) => {
-    setSelectedUid(account.uid);
+    setCompany('main');
     setEmail(account.email);
     setPassword(demoPassword);
     setError(null);
@@ -75,9 +68,9 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
       selectTenant(account ? 'main' : company);
       const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify(account
-          ? { email: account.email, password: demoPassword }
-          : { email: email.trim(), password }),
+        body: JSON.stringify(
+          account ? { email: account.email, password: demoPassword } : { email: email.trim(), password },
+        ),
       });
       await onAuthenticated(res.user, res.token);
     } catch (err: any) {
@@ -107,238 +100,297 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
     }
   };
 
+  function change(next: AuthMode) {
+    setMode(next);
+    setError(null);
+    setShowPassword(false);
+  }
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-900 flex flex-col justify-center items-center p-4 sm:p-6 relative overflow-hidden">
-      {/* Subtle Architectural Grid Accent */}
-      <div
-        className="absolute inset-0 opacity-20 pointer-events-none"
-        style={{
-          backgroundImage:
-            'radial-gradient(circle at 20% 20%, rgba(37, 99, 235, 0.35), transparent 45%), radial-gradient(circle at 80% 80%, rgba(15, 23, 42, 0.8), transparent 50%)',
-        }}
-      />
-
-      <div className={`w-full ${hasDemoAccounts ? 'max-w-[960px] lg:grid-cols-12' : 'max-w-[560px]'} relative z-10 grid grid-cols-1 bg-white rounded-2xl shadow-2xl border border-slate-800/20 overflow-hidden`}>
-        {/* Left Column: Sleek Login Form (7 cols on lg) */}
-        <div className={`${hasDemoAccounts ? 'lg:col-span-7' : ''} p-7 sm:p-10 flex flex-col justify-between bg-white`}>
-          <div>
-            {/* Brand Header */}
-            <div className="flex items-center gap-3 mb-8">
-              <div className="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center shadow-sm shrink-0">
-                <Building2 className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-slate-900 tracking-tight truncate">
-                  Office Letter System
-                </div>
-                <div className="text-xs text-slate-500 truncate">{companyName}</div>
-              </div>
-            </div>
-
-            {/* Welcome Heading */}
-            <div className="mb-6">
-              <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
-                Selamat Datang Kembali
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                Masuk untuk mengelola penomoran otomatis, registrasi, dan arsip surat resmi.
-              </p>
-            </div>
-
-            {error && (
-              <div role="alert" className="mb-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-                {error}
-              </div>
-            )}
-
-            {/* Main Credential Form */}
-            <form onSubmit={e => { e.preventDefault(); login(); }} className="space-y-4">
-              <label className="block text-xs font-semibold text-slate-700">
-                Kode perusahaan
-                <input value={company} onChange={e => setCompany(e.target.value)} disabled={loading}
-                  autoCapitalize="none" autoComplete="organization" placeholder="main" maxLength={48}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" />
-              </label>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Email Pengguna
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="nama@nusantaratek.co.id"
-                    className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-all"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Kata Sandi
-                  </label>
-                  {demoAccounts.length > 0 && (
-                    <span className="text-[11px] font-mono text-slate-400">Default: Demo123!</span>
-                  )}
-                </div>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan kata sandi"
-                    className="w-full pl-10 pr-10 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-all"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
-                    title={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
-                  >
-                    {showPassword ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
+    <AuthCard mode={mode} busy={loading} onChange={change} demo={hasDemoAccounts}>
+      {error && (
+        <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-800">
+          {error}
+        </p>
+      )}
+      {mode === 'forgot' ? (
+        <RecoveryForm
+          company={company}
+          email={email}
+          busy={loading}
+          setBusy={setLoading}
+          back={() => change('login')}
+        />
+      ) : mode === 'demo' ? (
+        <div className="space-y-3">
+          <h2 className="font-semibold">Akun demo</h2>
+          <p className="text-xs">
+            Pilih akun untuk mengisi formulir atau langsung masuk. Kata sandi demo {demoPassword}
+          </p>
+          {demoAccounts.map((acc) => (
+            <div key={acc.uid} className="flex gap-2 items-center bg-slate-50 rounded-lg p-2">
               <button
-                type="submit"
                 disabled={loading}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-sm font-semibold rounded-xl shadow-xs transition-all cursor-pointer mt-2"
+                className="flex-1 text-left min-w-0"
+                onClick={() => {
+                  handleSelectAccountPreset(acc);
+                  change('login');
+                }}
               >
-                {loading && !loadingUid ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <LogIn className="w-4 h-4" />
-                )}
-                <span>{loading && !loadingUid ? 'Memverifikasi...' : 'Masuk ke Aplikasi'}</span>
+                <span className="text-xs text-blue-700">
+                  {ROLE_LABELS[acc.roleCode] || acc.roleCode} · {acc.departmentCode}
+                </span>
+                <strong className="block">{acc.name}</strong>
+                <span className="block truncate text-xs">{acc.email}</span>
               </button>
-            </form>
-
-            {/* Divider */}
-            {google && <div className="my-5 flex items-center gap-3">
-              <div className="h-px bg-slate-200 flex-1" />
-              <span className="text-[11px] text-slate-400 font-medium">atau masuk dengan</span>
-              <div className="h-px bg-slate-200 flex-1" />
-            </div>}
-
-            {/* Google Sign-In */}
-            {google && <button
-              type="button"
-              disabled={loading}
-              onClick={handleGoogleSignIn}
-              className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold border border-slate-200 rounded-xl transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4 text-blue-700" />
-              <span>Akun Google Korporat (Single Sign-On)</span>
-            </button>}
-          </div>
-
-          <div className="mt-3 text-blue-800"><InstallApp /></div>
-          {/* Footer Note */}
-          <div className="mt-8 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span>Penomoran Otomatis & Anti-Duplikat</span>
-            <span>·</span>
-            <span>Arsip Resmi & Audit Trail</span>
-          </div>
+              <button
+                disabled={loading}
+                onClick={() => login(acc)}
+                className="p-2 text-blue-700 font-semibold"
+              >
+                {loadingUid === acc.uid ? <Loader2 className="animate-spin" /> : 'Masuk'}
+              </button>
+            </div>
+          ))}
         </div>
-
-        {/* Right Column: 1-Click Quick Role Switcher (5 cols on lg) */}
-        {hasDemoAccounts && <div className="lg:col-span-5 bg-slate-900 text-white p-7 sm:p-8 flex flex-col justify-between border-t lg:border-t-0 lg:border-l border-slate-800">
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            login();
+          }}
+          className="space-y-4"
+        >
+          <h2 className="font-semibold text-base">{companyName}</h2>
+          <label>
+            Kode perusahaan
+            <input
+              value={company}
+              onChange={(e) => setCompany(e.target.value)}
+              disabled={loading}
+              autoCapitalize="none"
+              autoComplete="organization"
+              placeholder="main"
+              maxLength={48}
+            />
+          </label>
+          <label>
+            Email Pengguna
+            <input
+              type="email"
+              required
+              autoComplete="username"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              disabled={loading}
+              placeholder="nama@perusahaan.co.id"
+            />
+          </label>
           <div>
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-blue-400">
-                Akses Cepat Role
-              </span>
-              <span className="text-[11px] font-mono text-slate-400 flex items-center gap-1">
-                <KeyRound className="w-3 h-3 text-blue-400" /> 1-Klik Login
-              </span>
+            <div className="flex items-center justify-between">
+              <label htmlFor="login-password">Kata Sandi</label>
+              <button
+                type="button"
+                disabled={loading}
+                className="text-xs font-semibold text-blue-700 hover:underline"
+                onClick={() => change('forgot')}
+              >
+                Forgot Password?
+              </button>
             </div>
-            <h2 className="text-base font-bold text-white mb-1">
-              Pilih Profil Pengguna
-            </h2>
-            <p className="text-xs text-slate-400 leading-relaxed mb-5">
-              Klik akun di bawah untuk mengisi kredensial atau klik <strong className="text-slate-200">Masuk</strong> untuk langsung membuka dashboard sesuai hak akses.
+            <div className="relative">
+              <input
+                id="login-password"
+                className="auth-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                disabled={loading}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Masukkan kata sandi"
+              />
+              <button
+                type="button"
+                disabled={loading}
+                className="absolute right-0 inset-y-0 px-3 text-slate-600"
+                aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                onClick={() => setShowPassword(!showPassword)}
+              >
+                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
+          </div>
+          <button className="auth-submit" disabled={loading}>
+            Masuk ke Aplikasi{' '}
+            {loading ? <Loader2 size={18} className="animate-spin" /> : <ArrowRight size={18} />}
+          </button>
+          {google && (
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={loading}
+              className="flex justify-center items-center gap-2 w-full border border-slate-200 rounded-lg py-3 hover:bg-slate-50 text-xs font-semibold"
+            >
+              <ShieldCheck size={17} />
+              Akun Google Korporat (Single Sign-On)
+            </button>
+          )}
+        </form>
+      )}
+    </AuthCard>
+  );
+}
+
+export function ResetPassword({ slug, token }: { slug: string; token: string }) {
+  const [busy, setBusy] = useState(false);
+  function back() {
+    setAuthToken(null);
+    selectTenant(slug);
+    location.replace('/');
+  }
+  return (
+    <AuthCard mode="forgot" busy={busy} onChange={back}>
+      <RecoveryForm company={slug} token={token} busy={busy} setBusy={setBusy} back={back} />
+    </AuthCard>
+  );
+}
+
+function RecoveryForm({
+  company,
+  email,
+  token,
+  busy,
+  setBusy,
+  back,
+}: {
+  company: string;
+  email?: string;
+  token?: string;
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+  back: () => void;
+}) {
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    const slug = token ? company : String(data.get('company')).trim().toLowerCase();
+    const password = String(data.get('password') ?? '');
+    if (token && password.trim().length < 12)
+      return setError('Use at least 12 characters without counting leading or trailing spaces.');
+    if (token && password !== data.get('confirm')) return setError('Passwords do not match.');
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/auth/' + (token ? 'reset-password' : 'forgot-password'), {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { 'Content-Type': 'application/json', 'X-Surat-Tenant': slug },
+        body: JSON.stringify(token ? { token, password } : { email: data.get('email') }),
+      });
+      if (response.status === 429) return setError('Too many requests. Try again in a minute.');
+      if (response.status === 401) return setError('Check your company code or contact your administrator.');
+      if (response.status === 400 && token)
+        return setError('This link is invalid or expired. Request a new link from Sign In.');
+      if (response.status !== (token ? 204 : 202))
+        return setError('Password recovery is unavailable. Please contact your administrator.');
+      setDone(true);
+    } catch {
+      setError('Check your connection and try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div lang="en" className="space-y-4 text-sm text-slate-600">
+      {done ? (
+        <p role="status">
+          {token
+            ? 'Password updated. Sign in with your new password.'
+            : 'If the account is eligible, you’ll receive a reset link by email. Check your spam folder too. The link expires in 15 minutes.'}
+        </p>
+      ) : (
+        <form onSubmit={submit} className="space-y-4">
+          <h2 className="text-lg font-semibold text-slate-900">
+            {token ? 'Choose a new password' : 'Reset your password'}
+          </h2>
+          {token ? (
+            <>
+              <p>Company: {company}</p>
+              <label>
+                New password
+                <input
+                  name="password"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={128}
+                  placeholder="At least 12 characters"
+                  required
+                  disabled={busy}
+                />
+              </label>
+              <label>
+                Confirm password
+                <input
+                  name="confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={12}
+                  maxLength={128}
+                  required
+                  disabled={busy}
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <p>Enter your company code and work email to receive a one-time reset link.</p>
+              <label>
+                Company code
+                <input
+                  name="company"
+                  defaultValue={company || 'main'}
+                  required
+                  pattern="[a-zA-Z0-9][a-zA-Z0-9\-]{0,47}"
+                  autoCapitalize="none"
+                  disabled={busy}
+                />
+              </label>
+              <label>
+                Work email
+                <input
+                  name="email"
+                  type="email"
+                  defaultValue={email}
+                  maxLength={254}
+                  required
+                  autoComplete="email"
+                  disabled={busy}
+                />
+              </label>
+            </>
+          )}
+          {error && (
+            <p role="alert" className="text-red-700">
+              {error}
             </p>
-
-            {/* Role Cards List */}
-            <div className="space-y-2.5">
-              {demoAccounts.map((acc) => {
-                const isSelected = selectedUid === acc.uid || email === acc.email;
-                const isBusy = loadingUid === acc.uid;
-                return (
-                  <div
-                    key={acc.uid}
-                    onClick={() => handleSelectAccountPreset(acc)}
-                    className={`p-3 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                      isSelected
-                        ? 'bg-blue-950/60 border-blue-500/80'
-                        : 'bg-slate-800/50 border-slate-800 hover:bg-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 text-[11px]">
-                        <span className="font-semibold text-blue-400">
-                          {ROLE_LABELS[acc.roleCode] || acc.roleCode}
-                        </span>
-                        <span className="text-slate-600" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="font-mono text-slate-400">{acc.departmentCode}</span>
-                      </div>
-                      <div className="text-xs font-semibold text-white truncate mt-0.5">
-                        {acc.name}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-400 truncate">
-                        {acc.email}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        login(acc);
-                      }}
-                      className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-blue-600 hover:bg-blue-500 text-white'
-                          : 'bg-slate-700/80 hover:bg-blue-600 text-slate-200 hover:text-white'
-                      }`}
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <>
-                          <span>Masuk</span>
-                          <ArrowRight className="w-3 h-3" />
-                        </>
-                      )}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="mt-6 pt-4 border-t border-slate-800/80 flex items-center gap-2 text-[11px] text-slate-400">
-            <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>
-              Mendukung 4 level hak akses: Super Admin, Admin HRD/GA, Staff, dan Auditor.
-            </span>
-          </div>
-        </div>}
-      </div>
+          )}
+          <button className="auth-submit" disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" /> : token ? 'Update password' : 'Send reset link'}
+          </button>
+        </form>
+      )}
+      <button
+        type="button"
+        disabled={busy}
+        className="font-semibold text-blue-700 hover:underline"
+        onClick={back}
+      >
+        Back to Sign In
+      </button>
     </div>
   );
 }
