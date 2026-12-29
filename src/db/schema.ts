@@ -1,12 +1,40 @@
-import { relations } from 'drizzle-orm';
-import { boolean, integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { relations, sql } from 'drizzle-orm';
+import { boolean, integer, jsonb, uuid, pgTable, serial, text, timestamp, unique, primaryKey } from 'drizzle-orm/pg-core';
+
+export const tenants = pgTable('tenants', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  statusVersion: integer('status_version').notNull().default(0),
+  active: boolean('active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+});
+export const tenantFeatures = pgTable('tenant_features', {
+  tenantId: integer('tenant_id').primaryKey().references(() => tenants.id),
+  policy: jsonb('policy'),
+  revision: integer('revision').notNull().default(0),
+  reports: boolean('reports').notNull().default(true),
+  auditTrail: boolean('audit_trail').notNull().default(true),
+});
+const tenantColumn = () => integer('tenant_id').notNull().references(() => tenants.id)
+  .default(sql`nullif(current_setting('nosurat.tenant_id',true),'')::int`);
+
+export const adminInvitations = pgTable('admin_invitations', {
+  invitationId: uuid('invitation_id').notNull().defaultRandom(),
+  tenantId: tenantColumn(),
+  name: text('name').notNull(),
+  email: text('email').notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, t => [primaryKey({ columns: [t.tenantId, t.email] })]);
 
 // 1. Users table (uses Firebase Auth UID or Demo Account UID as unique identifier)
 export const users = pgTable('users', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   name: text('name').notNull(),
-  email: text('email').notNull().unique(),
+  email: text('email').notNull(),
+  revokedBefore: timestamp('revoked_before', { withTimezone: true }),
   passwordHash: text('password_hash').notNull().default(''),
   roleCode: text('role_code').notNull().default('STAFF'), // SUPER_ADMIN | ADMIN_GA_HRD | STAFF | AUDITOR
   departmentId: integer('department_id'),
@@ -15,9 +43,10 @@ export const users = pgTable('users', {
   lastLoginAt: timestamp('last_login_at'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
+}, t => [unique().on(t.tenantId, t.email)]);
 
 export const loginSessions = pgTable('login_sessions', {
+  tenantId: tenantColumn(),
   tokenHash: text('token_hash').primaryKey(),
   uid: text('uid').notNull().references(() => users.uid, { onDelete: 'cascade' }),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
@@ -45,6 +74,7 @@ export const permissions = pgTable('permissions', {
 
 // 4. User Roles junction table
 export const userRoles = pgTable('user_roles', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
   userId: integer('user_id').notNull(),
   roleId: integer('role_id').notNull(),
@@ -53,41 +83,45 @@ export const userRoles = pgTable('user_roles', {
 
 // 5. Departments table
 export const departments = pgTable('departments', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
-  code: text('code').notNull().unique(), // HRD, GA, FIN, IT, LEGAL, OPS
+  code: text('code').notNull(), // HRD, GA, FIN, IT, LEGAL, OPS
   name: text('name').notNull(),
   description: text('description').notNull(),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
+}, t => [unique().on(t.tenantId, t.code)]);
 
 // 6. Letter Types table
 export const letterTypes = pgTable('letter_types', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
-  code: text('code').notNull().unique(), // SK, ST, UND, SP, SKET, SPH, SE, MEMO, BA, SM
+  code: text('code').notNull(), // SK, ST, UND, SP, SKET, SPH, SE, MEMO, BA, SM
   name: text('name').notNull(),
   allowedCategories: text('allowed_categories').notNull(), // e.g. "OUTGOING,INTERNAL"
   description: text('description').notNull(),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
+}, t => [unique().on(t.tenantId, t.code)]);
 
 // 7. Letter Classifications table
 export const letterClassifications = pgTable('letter_classifications', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
-  code: text('code').notNull().unique(), // BIASA, INTERNAL, RAHASIA, SANGAT_RAHASIA
+  code: text('code').notNull(), // BIASA, INTERNAL, RAHASIA, SANGAT_RAHASIA
   name: text('name').notNull(),
   confidentialityLevel: text('confidentiality_level').notNull(), // PUBLIC | INTERNAL | CONFIDENTIAL | STRICTLY_CONFIDENTIAL
   description: text('description').notNull(),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
+}, t => [unique().on(t.tenantId, t.code)]);
 
 // 8. Numbering Rules table
 export const numberingRules = pgTable('numbering_rules', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
   name: text('name').notNull(),
   category: text('category').notNull(), // OUTGOING | INCOMING | INTERNAL | ALL
@@ -105,23 +139,25 @@ export const numberingRules = pgTable('numbering_rules', {
 
 // 9. Numbering Counters table (concurrency-safe sequence locks)
 export const numberingCounters = pgTable('numbering_counters', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
-  counterKey: text('counter_key').notNull().unique(), // Composite lock key: `${ruleId}:${scopeKey}:${periodYear}:${periodMonth}`
+  counterKey: text('counter_key').notNull(), // Composite lock key: `${ruleId}:${scopeKey}:${periodYear}:${periodMonth}`
   ruleId: integer('rule_id').notNull(),
   scopeKey: text('scope_key').notNull(),
   periodYear: integer('period_year').notNull(),
   periodMonth: integer('period_month').notNull(),
   lastSequence: integer('last_sequence').notNull().default(0),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
+}, t => [unique().on(t.tenantId, t.counterKey)]);
 
 // 10. Letters table (STRICTLY NO APPROVAL STATUSES: only DRAFT | REGISTERED | CANCELLED)
 export const letters = pgTable('letters', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
-  letterCode: text('letter_code').notNull().unique(), // Internal system registry ID e.g. REG-2026-0001
+  letterCode: text('letter_code').notNull(), // Internal system registry ID e.g. REG-2026-0001
   category: text('category').notNull(), // OUTGOING | INCOMING | INTERNAL
   status: text('status').notNull().default('DRAFT'), // DRAFT | REGISTERED | CANCELLED
-  officialNumber: text('official_number').unique(), // Official allocated number (unique, null only for DRAFT)
+  officialNumber: text('official_number'), // Official allocated number (unique, null only for DRAFT)
   externalOriginalNumber: text('external_original_number'), // Original sender's letter number for INCOMING letters
   letterTypeId: integer('letter_type_id').notNull(),
   departmentId: integer('department_id').notNull(),
@@ -144,16 +180,18 @@ export const letters = pgTable('letters', {
   createdByName: text('created_by_name').notNull(),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
+}, t => [unique().on(t.tenantId, t.letterCode), unique().on(t.tenantId, t.officialNumber)]);
 
 // 11. Letter Attachments table
 export const letterRequests = pgTable('letter_requests', {
-  requestId: text('request_id').primaryKey(),
+  tenantId: tenantColumn(),
+  requestId: text('request_id').notNull(),
   fingerprint: text('fingerprint').notNull(),
   letterId: integer('letter_id').notNull().references(() => letters.id),
-});
+}, t => [primaryKey({ columns: [t.tenantId, t.requestId] })]);
 
 export const letterAttachments = pgTable('letter_attachments', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
   letterId: integer('letter_id').notNull(),
   fileName: text('file_name').notNull(),
@@ -166,6 +204,7 @@ export const letterAttachments = pgTable('letter_attachments', {
 
 // 12. Audit Logs table (Immutable append-only activity ledger)
 export const auditLogs = pgTable('audit_logs', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
   userUid: text('user_uid').notNull(),
   userName: text('user_name').notNull(),
@@ -183,6 +222,7 @@ export const auditLogs = pgTable('audit_logs', {
 
 // 13. Company Settings table
 export const companySettings = pgTable('company_settings', {
+  tenantId: tenantColumn(),
   id: serial('id').primaryKey(),
   companyName: text('company_name').notNull(),
   companyCode: text('company_code').notNull(),
@@ -193,7 +233,7 @@ export const companySettings = pgTable('company_settings', {
   website: text('website').notNull(),
   npwpOrRegNumber: text('npwp_or_reg_number').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
+}, t => [unique().on(t.tenantId)]);
 
 // Relations
 export const lettersRelations = relations(letters, ({ one, many }) => ({

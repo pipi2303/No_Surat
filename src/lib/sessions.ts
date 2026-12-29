@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { db, pool } from '../db/index.ts';
+import { db } from '../db/index.ts';
 
 function digest(token: string) {
   return createHash('sha256').update(token).digest('hex');
@@ -15,12 +15,11 @@ export async function issueSession(uid: string, tx: Pick<typeof db, 'execute'>) 
 }
 
 export async function sessionUser(token: string): Promise<string | undefined> {
-  const { rows } = await pool.query(
-    'SELECT uid FROM login_sessions WHERE token_hash = $1 AND expires_at > now()', [digest(token)]
-  );
-  return rows[0]?.uid;
+  const { rows } = await db.execute(sql`SELECT uid FROM login_sessions
+    WHERE token_hash = ${digest(token)} AND expires_at > now()`);
+  return rows[0]?.uid as string | undefined;
 }
 
 export async function revokeSession(token: string) {
-  await pool.query('DELETE FROM login_sessions WHERE token_hash = $1', [digest(token)]);
+  await db.execute(sql`DELETE FROM login_sessions WHERE token_hash = ${digest(token)}`);
 }

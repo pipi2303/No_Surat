@@ -1,3 +1,6 @@
+import { PlatformView } from './components/PlatformView.tsx';
+import { SubscriptionView } from './components/SubscriptionView.tsx';
+import { FeatureContext } from './lib/featureContext.ts';
 import { auth } from './lib/firebase.ts';
 /**
  * @license
@@ -60,6 +63,8 @@ type NavPage =
   | 'LETTERS_INTERNAL'
   | 'CREATE_LETTER'
   | 'MASTER_DATA'
+  | 'PLATFORM'
+  | 'SUBSCRIPTION'
   | 'REPORTS'
   | 'AUDIT_TRAIL'
   | 'USER_MANAGEMENT'
@@ -85,6 +90,7 @@ export default function App() {
   const [masterSubTab, setMasterSubTab] = useState<
     'DEPARTMENTS' | 'TYPES' | 'CLASSIFICATIONS' | 'RULES' | 'COMPANY'
   >('RULES');
+  const [packageSlug, setPackageSlug] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Master Data State
@@ -205,6 +211,15 @@ export default function App() {
     setSelectedLetterId(null);
     setActivePage('DASHBOARD');
     setCurrentUser(null);
+    setCompanySettings(null);
+    setGlobalSearchQuery('');
+    setArchiveFilters(undefined);
+    setToast(null);
+    setDepartments([]);
+    setLetterTypes([]);
+    setClassifications([]);
+    setNumberingRules([]);
+    setNumberingCounters([]);
     setIsAuthenticated(false);
   };
 
@@ -230,7 +245,7 @@ export default function App() {
     return (
       <LoginView
         demoAccounts={demoAccounts}
-        companyName={companySettings?.companyName || 'PT Nusantara Teknologi Mandiri'}
+        companyName="Administrasi Surat Perusahaan"
         onAuthenticated={async (user, token) => {
           setAuthToken(token, null);
           if (!await loadMasterAndProfile()) {
@@ -244,13 +259,18 @@ export default function App() {
   }
 
   const role = currentUser.roleCode;
-  const canCreateLetter = role !== 'AUDITOR';
-  const canViewAudit = role === 'SUPER_ADMIN' || role === 'ADMIN_GA_HRD' || role === 'AUDITOR';
+  const enabled = currentUser.tenant!.features;
+  const firstCategory = (['OUTGOING','INCOMING','INTERNAL'] as const).find(key => enabled[key]);
+  const canCreateLetter = role !== 'AUDITOR' && !!firstCategory;
+  const canReport = currentUser.tenant?.features.reports === true;
+  const canViewAudit = currentUser.tenant?.features.auditTrail === true && role !== 'STAFF';
   const canManageUsers = role === 'SUPER_ADMIN' || role === 'ADMIN_GA_HRD';
 
   const navigateTo = (page: NavPage, query = '', saved = false, filters?: ArchiveFilters) => {
     if (!saved && !guard.canLeave()) return false;
     guard.saved();
+    if (page === 'SUBSCRIPTION' || page === 'PLATFORM') setToast(null);
+    if (page !== 'SUBSCRIPTION') setPackageSlug('');
     setArchiveFilters(filters);
     setGlobalSearchQuery(query);
     setArchiveNavigation(c => c + 1);
@@ -268,6 +288,7 @@ export default function App() {
   };
 
   return (
+    <FeatureContext.Provider value={enabled}>
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row text-slate-900">
       {/* Toast Notification */}
       {toast && (
@@ -341,7 +362,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    setDefaultCreateCategory('OUTGOING');
+                    setDefaultCreateCategory(firstCategory!);
                     navigateTo('CREATE_LETTER');
                   }}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors cursor-pointer ${
@@ -453,7 +474,7 @@ export default function App() {
               <div className="px-2.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase mb-1.5">
                 Tata Kelola & Sistem
               </div>
-              <button
+              {canReport && <button
                 type="button"
                 onClick={() => navigateTo('REPORTS')}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium transition-colors cursor-pointer ${
@@ -464,7 +485,7 @@ export default function App() {
               >
                 <FileBarChart2 className="w-4 h-4 shrink-0" />
                 <span>Laporan Surat</span>
-              </button>
+              </button>}
 
               {canViewAudit && (
                 <button
@@ -478,6 +499,20 @@ export default function App() {
                 >
                   <History className="w-4 h-4 shrink-0" />
                   <span>Audit Trail</span>
+                </button>
+              )}
+
+              {currentUser.platformOperator && (
+                <button type="button" onClick={() => navigateTo('PLATFORM')}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium cursor-pointer ${activePage === 'PLATFORM' ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                  <Building2 className="w-4 h-4" /> Kelola Perusahaan
+                </button>
+              )}
+
+              {role === 'SUPER_ADMIN' && (
+                <button type="button" onClick={() => navigateTo('SUBSCRIPTION')}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium cursor-pointer ${activePage === 'SUBSCRIPTION' ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                  <Settings className="w-4 h-4" /> Paket & Fitur
                 </button>
               )}
 
@@ -591,7 +626,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setDefaultCreateCategory('OUTGOING');
+                  setDefaultCreateCategory(firstCategory!);
                   navigateTo('CREATE_LETTER');
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -613,12 +648,13 @@ export default function App() {
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
           {activePage === 'DASHBOARD' && (
             <DashboardView
+              canViewAudit={canViewAudit}
               canCreate={canCreateLetter}
               dataRevision={dataRevision}
               departments={departments}
               onSelectLetter={(id) => setSelectedLetterId(id)}
               onNavigateCreate={(cat) => {
-                setDefaultCreateCategory(cat || 'OUTGOING');
+                setDefaultCreateCategory(cat && enabled[cat] ? cat : firstCategory!);
                 navigateTo('CREATE_LETTER');
               }}
               onNavigateCategory={(cat, filters) => navigateTo(`LETTERS_${cat}`, '', false, filters)}
@@ -649,7 +685,7 @@ export default function App() {
               userRole={role}
               onSelectLetter={(id) => setSelectedLetterId(id)}
               onNavigateCreate={(cat) => {
-                setDefaultCreateCategory(cat || 'OUTGOING');
+                setDefaultCreateCategory(cat && enabled[cat] ? cat : firstCategory!);
                 navigateTo('CREATE_LETTER');
               }}
             />
@@ -698,7 +734,17 @@ export default function App() {
             />
           )}
 
-          {activePage === 'REPORTS' && (
+          {currentUser.platformOperator && activePage === 'PLATFORM' && (
+            <PlatformView onPackage={slug => {
+              if (navigateTo('SUBSCRIPTION')) setPackageSlug(slug);
+            }} onUsers={() => navigateTo('USER_MANAGEMENT')} />
+          )}
+
+          {role === 'SUPER_ADMIN' && activePage === 'SUBSCRIPTION' && (
+            <SubscriptionView initialSlug={currentUser.platformOperator ? packageSlug : ''} onSaved={loadMasterAndProfile} />
+          )}
+
+          {canReport && activePage === 'REPORTS' && (
             <ReportsView
               dataRevision={dataRevision}
               departments={departments}
@@ -708,7 +754,7 @@ export default function App() {
             />
           )}
 
-          {activePage === 'AUDIT_TRAIL' && (
+          {canViewAudit && activePage === 'AUDIT_TRAIL' && (
             <AuditAndSystemView
               mode="AUDIT"
               departments={departments}
@@ -773,5 +819,6 @@ export default function App() {
         />
       )}
     </div>
+    </FeatureContext.Provider>
   );
 }

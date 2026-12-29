@@ -1,3 +1,4 @@
+import { useFeatures } from '../lib/featureContext.ts';
 import { officeTimeZone } from '../lib/letterDates.ts';
 import { useBeforeUnload } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
@@ -91,6 +92,15 @@ export function LetterDetailModal({
   onClose,
   onUpdated,
 }: LetterDetailModalProps) {
+  async function authorizeOutput(kind: string, run: () => void) {
+    try {
+      await apiRequest('/api/output/' + kind);
+      run();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Gagal memproses permintaan.');
+    }
+  }
+  const enabled = useFeatures();
   const [letter, setLetter] = useState<LetterRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -113,7 +123,7 @@ export function LetterDetailModal({
   const canModify = userRole !== 'AUDITOR';
   const canCancel = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN_GA_HRD';
 
-  const canStartAction = mode === 'view' && !actionLoading && letter?.status !== 'CANCELLED';
+  const canStartAction = !!letter && enabled[letter.category] && mode === 'view' && !actionLoading && letter?.status !== 'CANCELLED';
   const dirty = isEditing && letter ? (
     editSubject !== letter.subject || editSender !== letter.sender ||
     editRecipient !== letter.recipient || editDestination !== letter.destination ||
@@ -326,22 +336,22 @@ export function LetterDetailModal({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
+            {enabled.print && <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => authorizeOutput('print', () => window.print())}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Cetak Bukti</span>
-            </button>
-            <button
+            </button>}
+            {enabled.json && <button
               type="button"
-              onClick={handleExportSingleJson}
+              onClick={() => authorizeOutput('json', handleExportSingleJson)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Ekspor JSON</span>
-            </button>
+            </button>}
             <button
               type="button"
               aria-label="Tutup detail surat"
@@ -774,7 +784,7 @@ export function LetterDetailModal({
                     </h4>
                   </div>
 
-                  {canModify && canStartAction && (
+                  {enabled.attachments && canModify && canStartAction && (
                     <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold rounded-lg cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       <span>Unggah Lampiran</span>
@@ -838,7 +848,7 @@ export function LetterDetailModal({
                             <Download className="w-3.5 h-3.5" />
                             <span>Unduh</span>
                           </button>
-                          {canModify && canStartAction && (
+                          {enabled.attachments && canModify && canStartAction && (
                             <button
                               type="button"
                               onClick={() => handleDeleteAttachment(att.id, att.fileName)}

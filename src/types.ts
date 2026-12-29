@@ -128,6 +128,8 @@ export interface LetterRecord {
 }
 
 export interface UserProfile {
+  platformOperator?: boolean;
+  tenant?: { id: number; slug: string; features: import('./lib/plans.ts').Features };
   id: number;
   uid: string;
   name: string;

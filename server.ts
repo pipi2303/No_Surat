@@ -1,3 +1,9 @@
+import { platform, activateAdmin } from './src/middleware/platform.ts';
+import { subscriptions, isOperator } from './src/middleware/subscriptions.ts';
+import { checkWrite, PlanError, lockPolicy, ensureAdminRemains } from './src/db/limits.ts';
+import { randomUUID } from 'node:crypto';
+import { AsyncResource } from 'node:async_hooks';
+import { currentTenant, migrateTenancy, resolveTenant, withTenant } from './src/db/tenancy.ts';
 import { requestToken } from './src/middleware/auth.ts';
 import { validateAttachment } from './src/lib/attachmentValidation.ts';
 import { officeYear } from './src/lib/letterDates.ts';
@@ -106,7 +112,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (!origin || allowed.includes(origin) || process.env.NODE_ENV !== 'production') {
     if (origin) res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,x-demo-uid,Idempotency-Key');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Surat-Tenant,X-Surat-Client,X-Surat-Session,Idempotency-Key');
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -132,6 +138,18 @@ app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     return res.status(429).json({ error: 'Terlalu banyak permintaan. Coba lagi dalam 1 menit.' });
   }
   next();
+});
+
+// The slug selects a candidate company. Each session or Google membership
+// is subsequently verified within that company's restricted DB context.
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/health' || req.path === '/openapi.json') return next();
+  try {
+    const slug = (req.get('X-Surat-Tenant') ?? 'main').trim().toLowerCase();
+    const tenant = await resolveTenant(pool, slug);
+    if (!tenant) return res.status(401).json({ error: 'Perusahaan atau kredensial tidak valid.' });
+    return withTenant(tenant, () => next());
+  } catch (error) { next(error); }
 });
 
 // Ensure uploads directory exists on disk (object storage / local filesystem, NOT Base64 in DB)
@@ -164,7 +182,7 @@ function checkRateLimit(ip: string): boolean {
 
 app.get('/api/health', async (_req, res) => {
   try {
-    await db.execute(sql`SELECT 1`);
+    await pool.query('SELECT 1');
     res.json({ status: 'ok', db: 'connected', storage: IS_GCS ? 'gcs' : 'local', timestamp: new Date().toISOString() });
   } catch (err) {
     log.error('Health check DB ping failed', err);
@@ -178,7 +196,6 @@ app.get('/api/auth/demo-accounts', async (_req, res) => {
     return res.json({ accounts: [] });
   }
   try {
-    await ensureSeeded();
     const allUsers = await db.select().from(users).orderBy(users.id);
     const allDepts = await db.select().from(departments);
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
@@ -266,7 +283,7 @@ app.post('/api/auth/login', async (req, res) => {
     });
   } catch (error: any) {
     log.error('Login error', error);
-    res.status(500).json({ error: error.message || 'Gagal memproses login.' });
+    res.status(500).json({ error: 'Gagal memproses login.' });
   }
 });
 
@@ -334,8 +351,12 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
     res.json({
       user: {
         ...req.authUser,
+        tenant: currentTenant(),
+        platformOperator: isOperator(req),
         department: dept,
-        permissions: userPerms,
+        permissions: userPerms.filter(code =>
+          (code !== 'audit:view' || currentTenant().features.auditTrail) &&
+          (code !== 'report:export' || currentTenant().features.reports)),
       },
     });
   } catch (error: any) {
@@ -407,12 +428,29 @@ function departmentFilter(req: AuthRequest) {
     : req.query.departmentId ? Number(req.query.departmentId) : undefined;
 }
 
+app.use('/api/platform', platform);
+app.post('/api/auth/activate-admin', (req, res, next) => {
+  if (!checkRateLimit('activation:' + req.ip)) {
+    return res.status(429).json({ error: 'Batas percobaan aktivasi tercapai. Coba lagi dalam satu menit.' });
+  }
+  next();
+}, activateAdmin);
+app.use('/api/subscriptions', subscriptions);
+app.get('/api/auth/google-enabled', (_req, res) => res.json({ enabled: currentTenant().features.google }));
+app.get('/api/output/:kind', requireAuth, (req, res) => {
+  const { kind } = req.params;
+  if ((kind !== 'json' && kind !== 'print' && kind !== 'csv' && kind !== 'excel') || !currentTenant().features[kind] || (req.query.report === '1' && !currentTenant().features.reports)) {
+    return res.status(403).json({ error: 'Fitur keluaran ini tidak aktif.' });
+  }
+  res.json({ ok: true });
+});
+
 app.get('/api/dashboard', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const year = (req.query.year as string) || String(officeYear());
     const month = (req.query.month as string) || 'ALL';
     const departmentId = departmentFilter(req);
-    const data = await getDashboardAnalytics({ year, month, departmentId, staffOnly: req.authUser!.roleCode === 'STAFF' });
+    const data = await getDashboardAnalytics({ year, month, departmentId, showAudit: currentTenant().features.auditTrail, staffOnly: req.authUser!.roleCode === 'STAFF' });
     res.json(data);
   } catch (error: any) {
     res.status(500).json({ error: error.message || 'Gagal memuat analitik dashboard.' });
@@ -425,7 +463,6 @@ app.get('/api/dashboard', requireAuth, restrictDepartment, async (req: AuthReque
 
 app.get('/api/master-bundle', requireAuth, async (req: AuthRequest, res) => {
   try {
-    await ensureSeeded();
     const [depts, types, classifications, rules, counters, settingsRows] = await Promise.all([
       db.select().from(departments).orderBy(departments.code),
       db.select().from(letterTypes).orderBy(letterTypes.code),
@@ -475,6 +512,7 @@ app.post(
       }
 
       const created = await db.transaction(async tx => {
+        if (parsed.data.isActive) await checkWrite(tx, undefined, 'departments');
         const [created] = await tx.insert(departments).values(parsed.data).returning();
         await recordAuditLog({
           userUid: req.authUser!.uid,
@@ -490,6 +528,7 @@ app.post(
       });
       res.status(201).json(created);
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(500).json({ error: error.message || 'Gagal menambahkan departemen.' });
     }
   }
@@ -528,6 +567,7 @@ app.put(
 
       const updated = await db.transaction(async tx => {
         const [previous] = await tx.select().from(departments).where(eq(departments.id, id)).for('update');
+        if (parsed.data.isActive && !previous.isActive) await checkWrite(tx, undefined, 'departments');
         const [updated] = await tx
           .update(departments)
           .set({ ...parsed.data, updatedAt: new Date() })
@@ -550,6 +590,7 @@ app.put(
 
       res.json(updated);
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(500).json({ error: error.message || 'Gagal memperbarui departemen.' });
     }
   }
@@ -800,7 +841,7 @@ app.post(
       }
 
       const created = await db.transaction(async tx => {
-        await tx.execute(sql`LOCK TABLE numbering_rules IN SHARE ROW EXCLUSIVE MODE`);
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(61001, ${currentTenant().id}::integer)`);
         const rules = await tx.select().from(numberingRules);
         validateRule(parsed.data, rules);
         const [created] = await tx
@@ -861,7 +902,7 @@ app.put(
 
       // Note: Changing a rule only affects newly registered letters; historical letters retain their snapshot
       const updated = await db.transaction(async tx => {
-        await tx.execute(sql`LOCK TABLE numbering_rules IN SHARE ROW EXCLUSIVE MODE`);
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(61001, ${currentTenant().id}::integer)`);
         const rules = await tx.select().from(numberingRules);
         validateRule(parsed.data, rules.filter(r => r.id !== id));
         const [updated] = await tx
@@ -971,6 +1012,7 @@ app.post('/api/numbering/preview', requireAuth, restrictDepartment, async (req: 
       return res.status(400).json({ error: parsed.error.issues[0].message });
     }
 
+    if (!currentTenant().features[parsed.data.category]) return res.status(403).json({ error: 'Kategori ini hanya untuk baca arsip.' });
     const preview = await previewLetterNumber(parsed.data);
     res.json(preview);
   } catch (error: any) {
@@ -1007,7 +1049,8 @@ app.get('/api/letters', requireAuth, restrictDepartment, async (req: AuthRequest
 app.get('/api/letters/:id', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const id = Number(req.params.id);
-    const detail = await getLetterDetailById(id, req.authUser!.roleCode === 'STAFF' ? departmentFilter(req) : undefined);
+    const detail = await getLetterDetailById(id, req.authUser!.roleCode === 'STAFF' ? departmentFilter(req) : undefined,
+      currentTenant().features.auditTrail);
     if (!detail) {
       return res.status(404).json({ error: 'Data surat tidak ditemukan.' });
     }
@@ -1070,6 +1113,7 @@ app.post(
 
       res.status(201).json(created);
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(error instanceof DuplicateRequestError ? 409 : 400).json({ error: error.message || 'Gagal memproses registrasi surat.' });
     }
   }
@@ -1111,6 +1155,7 @@ app.put(
 
       res.json(updated);
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(400).json({ error: error.message || 'Gagal memperbarui surat.' });
     }
   }
@@ -1134,6 +1179,7 @@ app.post(
       });
       res.json(updated);
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(400).json({ error: error.message || 'Gagal menerbitkan nomor resmi surat.' });
     }
   }
@@ -1164,6 +1210,7 @@ app.post(
 
       res.json(cancelled);
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(400).json({ error: error.message || 'Gagal membatalkan surat.' });
     }
   }
@@ -1177,7 +1224,7 @@ app.post(
   '/api/letters/:id/attachments',
   requireAuth, restrictDepartment,
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'STAFF']),
-  upload.single('file'),
+  (req, res, next) => upload.single('file')(req, res, AsyncResource.bind(next)),
   async (req: AuthRequest, res) => {
     try {
       const letterId = Number(req.params.id);
@@ -1195,6 +1242,7 @@ app.post(
           user.roleCode === 'STAFF' ? and(eq(letters.departmentId, user.departmentId!), staffClassificationFilter()) : undefined
         )).for('update');
         if (!parent || parent.status === 'CANCELLED') throw new Error('Lampiran surat ini tidak dapat diubah.');
+        await checkWrite(tx, parent.category, 'storage', file.size);
         if (IS_GCS) await saveFile(file.buffer, storedName, mimeType);
         else await fs.promises.writeFile(path.join(UPLOADS_DIR, storedName), file.buffer, { flag: 'wx' });
         stored = true;
@@ -1216,6 +1264,7 @@ app.post(
 
       res.status(201).json(attachment);
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(400).json({ error: error.message || 'Gagal mengunggah berkas lampiran.' });
     }
   }
@@ -1231,7 +1280,8 @@ app.get('/api/attachments/:id/download', requireAuth, restrictDepartment, async 
     }
 
     // Verify requesting user has access to the letter this attachment belongs to
-    const [parentLetter] = await db.select().from(letters).where(eq(letters.id, att.letterId));
+    const [parentLetter] = await db.select().from(letters).where(and(eq(letters.id, att.letterId),
+      req.authUser!.roleCode === 'STAFF' ? staffClassificationFilter() : undefined));
     if (!parentLetter) {
       return res.status(404).json({ error: 'Surat induk lampiran tidak ditemukan.' });
     }
@@ -1284,6 +1334,7 @@ app.delete(
           user.roleCode === 'STAFF' ? and(eq(letters.departmentId, user.departmentId!), staffClassificationFilter()) : undefined
         )).for('update');
         if (!parent || parent.status === 'CANCELLED') return false;
+        await checkWrite(tx, parent.category, 'storage', 0);
         const removed = await tx.delete(letterAttachments).where(eq(letterAttachments.id, id)).returning();
         if (!removed.length) return false;
         await recordAuditLog({
@@ -1299,6 +1350,7 @@ app.delete(
         log.error('File cleanup failed after attachment deletion', error, { storedName: att.storedName }));
       res.json({ ok: true });
     } catch (error: any) {
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
       res.status(500).json({ error: error.message || 'Gagal menghapus lampiran.' });
     }
   }
@@ -1308,7 +1360,16 @@ app.delete(
 // 6. REPORTS & AUDIT TRAIL & USER MANAGEMENT
 // ============================================================================
 
-app.get('/api/reports', requireAuth, restrictDepartment, async (req: AuthRequest, res) => {
+function requireFeature(feature: keyof ReturnType<typeof currentTenant>['features']) {
+  return (_req: Request, res: Response, next: NextFunction) => {
+    if (!currentTenant().features[feature]) {
+      return res.status(403).json({ error: 'Fitur ini tidak aktif untuk perusahaan Anda.' });
+    }
+    next();
+  };
+}
+
+app.get('/api/reports', requireAuth, requireFeature('reports'), restrictDepartment, async (req: AuthRequest, res) => {
   try {
     const { items } = await queryLetters({
       staffOnly: req.authUser!.roleCode === 'STAFF',
@@ -1355,6 +1416,7 @@ app.get('/api/reports', requireAuth, restrictDepartment, async (req: AuthRequest
 app.get(
   '/api/audit-logs',
   requireAuth,
+  requireFeature('auditTrail'),
   requireRoles(['SUPER_ADMIN', 'ADMIN_GA_HRD', 'AUDITOR']),
   async (req: AuthRequest, res) => {
     try {
@@ -1439,13 +1501,19 @@ app.post('/api/users', requireAuth, requireRoles(['SUPER_ADMIN']), async (req: A
       return res.status(400).json({ error: parsed.error.issues[0].message });
     }
 
+    if (parsed.data.departmentId != null && !(await db.select({ id: departments.id }).from(departments)
+      .where(eq(departments.id, parsed.data.departmentId))).length) {
+      return res.status(400).json({ error: 'Departemen tidak tersedia untuk perusahaan ini.' });
+    }
+
     const dup = await db.select().from(users).where(eq(users.email, parsed.data.email));
     if (dup.length > 0) {
       return res.status(409).json({ error: 'Email pengguna sudah terdaftar.' });
     }
 
-    const uid = `user-${Date.now()}-${Math.round(Math.random() * 1000)}`;
+    const uid = `user-${randomUUID()}`;
     const created = await db.transaction(async tx => {
+      if (parsed.data.isActive) await checkWrite(tx, undefined, 'users');
       const [created] = await tx
         .insert(users)
         .values({
@@ -1475,7 +1543,8 @@ app.post('/api/users', requireAuth, requireRoles(['SUPER_ADMIN']), async (req: A
 
     res.status(201).json({ ...created, passwordHash: undefined });
   } catch (error: any) {
-    res.status(500).json({ error: error.message || 'Gagal membuat pengguna baru.' });
+    if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
+    res.status(500).json({ error: 'Gagal membuat pengguna baru.' });
   }
 });
 
@@ -1498,9 +1567,18 @@ app.put(
         return res.status(400).json({ error: parsed.error.issues[0].message });
       }
 
+      if (parsed.data.departmentId != null && !(await db.select({ id: departments.id }).from(departments)
+        .where(eq(departments.id, parsed.data.departmentId))).length) {
+        return res.status(400).json({ error: 'Departemen tidak tersedia untuk perusahaan ini.' });
+      }
+
       const existingRows = await db.select().from(users).where(eq(users.id, id));
       if (!existingRows[0]) {
         return res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      }
+
+      if (existingRows[0].uid === process.env.PLATFORM_OWNER_UID && !isOperator(req)) {
+        return res.status(403).json({ error: 'Hanya operator platform dapat mengubah akun ini.' });
       }
 
       const updateFields: Record<string, unknown> = {
@@ -1515,7 +1593,15 @@ app.put(
       }
 
       const updated = await db.transaction(async tx => {
+        await lockPolicy(tx, currentTenant().id);
         const [previous] = await tx.select().from(users).where(eq(users.id, id)).for('update');
+        if (previous.roleCode === 'SUPER_ADMIN' && previous.isActive &&
+            (!parsed.data.isActive || parsed.data.roleCode !== 'SUPER_ADMIN')) {
+          if (previous.uid === process.env.PLATFORM_OWNER_UID) throw new PlanError('Operator platform harus tetap aktif.');
+          await ensureAdminRemains(tx, id);
+        }
+        if (!parsed.data.isActive || updateFields.passwordHash) updateFields.revokedBefore = new Date();
+        if (parsed.data.isActive && !previous.isActive) await checkWrite(tx, undefined, 'users');
         const [updated] = await tx
           .update(users)
           .set(updateFields)
@@ -1542,7 +1628,8 @@ app.put(
 
       res.json({ ...updated, passwordHash: undefined });
     } catch (error: any) {
-      res.status(500).json({ error: error.message || 'Gagal memperbarui pengguna.' });
+      if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
+      res.status(500).json({ error: 'Gagal memperbarui pengguna.' });
     }
   }
 );
@@ -1653,13 +1740,15 @@ app.post(
       });
 
       // Test 3: Concurrency Atomic Counter Test (simultaneous allocations in PostgreSQL)
-      const testCounterKey = `TEST_CONCURRENCY:${Date.now()}`;
+      const [testRule] = await db.select({ id: numberingRules.id }).from(numberingRules).limit(1);
+    if (!testRule) throw new Error('Aturan penomoran diperlukan untuk uji sistem.');
+    const testCounterKey = `TEST_CONCURRENCY:${Date.now()}`;
       const concurrentPromises = Array.from({ length: 5 }, (_, idx) =>
         db
           .insert(numberingCounters)
           .values({
             counterKey: testCounterKey,
-            ruleId: 999999,
+            ruleId: testRule.id,
             scopeKey: 'CONCURRENT_TEST',
             periodYear: 2099,
             periodMonth: idx === -1 ? 0 : 12,
@@ -1667,7 +1756,7 @@ app.post(
             updatedAt: new Date(),
           })
           .onConflictDoUpdate({
-            target: numberingCounters.counterKey,
+            target: [numberingCounters.tenantId, numberingCounters.counterKey],
             set: {
               lastSequence: sql`${numberingCounters.lastSequence} + 1`,
               updatedAt: new Date(),
@@ -1695,7 +1784,7 @@ app.post(
         await db.transaction(async (tx) => {
           await tx.insert(numberingCounters).values({
             counterKey: rollbackKey,
-            ruleId: 999998,
+            ruleId: testRule.id,
             scopeKey: 'ROLLBACK_TEST',
             periodYear: 2099,
             periodMonth: 11,
@@ -1795,9 +1884,13 @@ async function startServer() {
   validateEnv();
   await initStorage();
   await ensureSchema(pool);
-  await ensureSeeded();
-  await ensureInitialAdmin();
+  await migrateTenancy(pool);
   await ensureIndexes();
+  const main = await resolveTenant(pool, 'main');
+  if (main) await withTenant(main, async () => {
+    await ensureSeeded();
+    await ensureInitialAdmin();
+  });
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
     log.info('Server started', { port: PORT, storage: IS_GCS ? 'gcs' : 'local', env: process.env.NODE_ENV || 'development' });
@@ -1807,6 +1900,7 @@ async function startServer() {
     const vitePromise = createViteServer({
       server: {
         middlewareMode: true,
+        fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/uploads/**', '**/backups/**', '**/*.dump'] },
         hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
         watch: process.env.DISABLE_HMR === 'true' ? null : {},
       },

@@ -1,3 +1,4 @@
+import { restrictClient } from './tenancy.ts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
@@ -120,4 +121,29 @@ export const createPool = () => {
 };
 
 export const pool = createPool();
-export const db = drizzle(pool, { schema });
+// Only schema, shared role definitions and provisioning use the owner connection.
+export const maintenance = drizzle(pool, { schema });
+
+type Transaction = Parameters<Parameters<typeof maintenance.transaction>[0]>[0];
+async function scoped<T>(
+  run: (client: import('pg').PoolClient, tx: Transaction) => Promise<T>,
+  config?: Parameters<typeof maintenance.transaction>[1],
+) {
+  const client = await pool.connect();
+  try {
+    return await drizzle(client, { schema }).transaction(async tx => {
+      await restrictClient(client);
+      return run(client, tx);
+    }, config);
+  } finally {
+    client.release();
+  }
+}
+
+// Even a standalone Drizzle query gets its own transaction and restricted role.
+const adapter = {
+  query: (config: import('pg').QueryConfig, values: unknown[]) =>
+    scoped(client => client.query(config, values)),
+};
+export const db = drizzle(adapter as unknown as Pool, { schema });
+db.transaction = (run, config) => scoped((_, tx) => run(tx), config);

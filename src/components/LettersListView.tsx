@@ -1,3 +1,4 @@
+import { useFeatures } from '../lib/featureContext.ts';
 import { officeYear } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
 import {
@@ -70,6 +71,7 @@ export function LettersListView({
   onSelectLetter,
   onNavigateCreate,
 }: LettersListViewProps) {
+  const enabled = useFeatures();
   const [search, setSearch] = useState(externalSearchQuery);
   const [category, setCategory] = useState<string>(fixedCategory);
   const [departmentId, setDepartmentId] = useState(initial?.departmentId || '');
@@ -192,7 +194,8 @@ export function LettersListView({
   };
 
   const headerMeta = CATEGORY_TITLES[fixedCategory] || CATEGORY_TITLES.ALL;
-  const canCreate = userRole !== 'AUDITOR';
+  const canCreate = userRole !== 'AUDITOR' && (fixedCategory === 'ALL'
+    ? enabled.INCOMING || enabled.INTERNAL || enabled.OUTGOING : enabled[fixedCategory]);
 
   return (
     <div className="space-y-5">
@@ -201,6 +204,8 @@ export function LettersListView({
         <div>
           <h2 className="text-lg font-bold text-slate-900">{headerMeta.title}</h2>
           <p className="text-xs text-slate-500 mt-0.5">{headerMeta.subtitle}</p>
+          {fixedCategory !== 'ALL' && !enabled[fixedCategory] &&
+            <p className="mt-2 text-xs text-amber-800">Kategori ini dinonaktifkan. Arsip lama hanya dapat dibaca.</p>}
         </div>
 
         {canCreate && (

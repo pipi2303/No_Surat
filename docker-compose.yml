@@ -29,6 +29,7 @@ services:
     environment:
       NODE_ENV: production
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-admin@nosurat.local}
+      PLATFORM_OWNER_UID: ${PLATFORM_OWNER_UID:-}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       PORT: 3000
       SQL_HOST: postgres

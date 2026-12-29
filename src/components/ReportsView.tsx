@@ -1,3 +1,4 @@
+import { useFeatures } from '../lib/featureContext.ts';
 import { categories, groupLetters, toCSV } from '../lib/reportRows.ts';
 import { officeYear } from '../lib/letterDates.ts';
 import React, { useEffect, useState } from 'react';
@@ -50,6 +51,16 @@ export function ReportsView({
   companySettings,
   onSelectLetter,
 }: ReportsViewProps) {
+  async function authorizeOutput(kind: string, run: () => void) {
+    setOutputError('');
+    try {
+      await apiRequest('/api/output/' + kind + '?report=1');
+      run();
+    } catch (error) {
+      setOutputError(error instanceof Error ? error.message : 'Gagal memproses permintaan.');
+    }
+  }
+  const enabled = useFeatures();
   const [reportTab, setReportTab] = useState<ReportTab>('BY_PERIOD');
   const [annual, setAnnual] = useState(false);
   const [category, setCategory] = useState('ALL');
@@ -72,6 +83,7 @@ export function ReportsView({
   >([]);
   const [loading, setLoading] = useState(true);
 
+  const [outputError, setOutputError] = useState('');
   const [error, setError] = useState('');
   const loadReports = async (signal: AbortSignal) => {
     if (dateFrom && dateTo && dateFrom > dateTo) {
@@ -184,7 +196,7 @@ export function ReportsView({
 
   return (
     <div className="space-y-6">
-      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {(error || outputError) && <p role="alert" className="text-red-700">{error || outputError}</p>}
       {/* Header & Export Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 no-print">
         <div>
@@ -192,41 +204,40 @@ export function ReportsView({
             Laporan & Rekapitulasi Administrasi Surat
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Seluruh laporan dihasilkan langsung dari data aktual di PostgreSQL dan siap diekspor ke
-            CSV, Excel (.XLSX), atau PDF/Cetak.
+            Laporan mengikuti filter aktif dan hak akses perusahaan.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          {enabled.csv && <button
             type="button"
             disabled={loading || !!error || !letters.length}
-            onClick={handleExportCSV}
+            onClick={() => authorizeOutput('csv', handleExportCSV)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold rounded-lg cursor-pointer"
           >
             <Download className="w-3.5 h-3.5 text-blue-700" />
             <span>Export CSV</span>
-          </button>
+          </button>}
 
-          <button
+          {enabled.excel && <button
             type="button"
             disabled={loading || !!error || !letters.length}
-            onClick={handleExportXLSX}
+            onClick={() => authorizeOutput('excel', handleExportXLSX)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Export Excel (.XLSX)</span>
-          </button>
+          </button>}
 
-          <button
+          {enabled.print && <button
             type="button"
             disabled={loading || !!error || !letters.length}
-            onClick={() => window.print()}
+            onClick={() => authorizeOutput('print', () => window.print())}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Cetak / Export PDF</span>
-          </button>
+          </button>}
         </div>
       </div>
 

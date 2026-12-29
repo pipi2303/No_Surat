@@ -1,7 +1,8 @@
+import { currentTenant } from '../db/tenancy.ts';
 import { sessionUser } from '../lib/sessions.ts';
 import { Request, Response, NextFunction } from 'express';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { getOrCreateUser, getUserByUid } from '../db/repository.ts';
+import { googleMember, getUserByUid } from '../db/repository.ts';
 
 export interface AuthenticatedUser {
   id: number;
@@ -36,9 +37,6 @@ export const requireAuth = async (
     return res.status(401).json({ error: 'Tidak terautentikasi: Token akses tidak ditemukan.' });
   }
 
-
-  const demoRoleHeader = req.headers['x-demo-uid'] as string | undefined;
-
   try {
     const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
@@ -62,33 +60,19 @@ export const requireAuth = async (
     }
 
     // 2. Standard Firebase ID Token verification
+    if (!currentTenant().features.google) return res.status(403).json({ error: 'Google SSO tidak aktif untuk perusahaan ini.' });
     const decodedToken = await adminAuth.verifyIdToken(token);
 
-    // Demo role switcher — dev/staging only, and only to demo accounts
-    if (demoRoleHeader && !IS_PRODUCTION) {
-      const switchedUser = await getUserByUid(demoRoleHeader);
-      if (switchedUser && switchedUser.isActive && switchedUser.isDemo) {
-        req.authUser = {
-          id: switchedUser.id,
-          uid: switchedUser.uid,
-          name: switchedUser.name,
-          email: switchedUser.email,
-          roleCode: switchedUser.roleCode as AuthenticatedUser['roleCode'],
-          departmentId: switchedUser.departmentId,
-          isActive: switchedUser.isActive,
-          isDemo: switchedUser.isDemo,
-        };
-        return next();
-      }
-    }
-
-    if (!decodedToken.email || !decodedToken.email_verified) {
+    if (decodedToken.firebase.sign_in_provider !== 'google.com' || !decodedToken.email || !decodedToken.email_verified) {
       return res.status(403).json({ error: 'Akun Firebase harus memiliki alamat email yang terdaftar.' });
     }
-    const dbUser = await getOrCreateUser(decodedToken.uid, decodedToken.email, decodedToken.name);
+    const dbUser = await googleMember(decodedToken.uid, decodedToken.email);
 
-    if (!dbUser.isActive) {
-      return res.status(403).json({ error: 'Akun Anda berstatus nonaktif. Hubungi Super Admin.' });
+    if (dbUser?.revokedBefore && decodedToken.auth_time * 1000 <= dbUser.revokedBefore.getTime()) {
+      return res.status(401).json({ error: 'Silakan masuk kembali dengan Google.' });
+    }
+    if (!dbUser?.isActive) {
+      return res.status(403).json({ error: 'Akun belum terdaftar atau nonaktif di perusahaan ini. Hubungi Super Admin.' });
     }
 
     req.authUser = {

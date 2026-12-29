@@ -1,7 +1,8 @@
+import { checkWrite, PlanError } from './limits.ts';
 import { applicableRules, officeDate, officeYear } from '../lib/letterDates.ts';
 import crypto from 'crypto';
 import { and, asc, count, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, maintenance } from './index.ts';
 import {
   auditLogs,
   companySettings,
@@ -135,19 +136,19 @@ export function formatLetterNumber(params: {
   };
 }
 
-let isSeeded = false;
-
-export async function ensureSeeded() {
-  if (isSeeded) return;
+export async function ensureSeeded(company?: { name: string; code: string; email: string },
+  writer: Pick<typeof db, 'select' | 'insert'> = db) {
   try {
-    const existingSettings = await db.select().from(companySettings);
+    const existingSettings = await writer.select().from(companySettings);
     if (existingSettings.length > 0) {
-      isSeeded = true;
       return;
     }
 
     // 1. Seed Company Settings
-    await db.insert(companySettings).values({
+    await writer.insert(companySettings).values(company ? {
+      companyName: company.name, companyCode: company.code, email: company.email,
+      address: '', phone: '', website: '',
+    } : {
       companyName: 'PT Nusantara Teknologi Mandiri',
       companyCode: 'NTM',
       logoUrl: '',
@@ -159,7 +160,7 @@ export async function ensureSeeded() {
     });
 
     // 2. Seed Roles
-    const insertedRoles = await db
+    const insertedRoles = company ? [] : await maintenance
       .insert(roles)
       .values([
         {
@@ -187,7 +188,7 @@ export async function ensureSeeded() {
       .returning();
 
     // 3. Seed Permissions
-    await db
+    if (!company) await maintenance
       .insert(permissions)
       .values([
         {
@@ -236,7 +237,7 @@ export async function ensureSeeded() {
       .onConflictDoNothing();
 
     // 4. Seed Departments
-    const insertedDepts = await db
+    const insertedDepts = await writer
       .insert(departments)
       .values([
         {
@@ -282,7 +283,7 @@ export async function ensureSeeded() {
     const deptMap = Object.fromEntries(insertedDepts.map((d) => [d.code, d.id]));
 
     // 5. Seed Letter Types
-    const insertedTypes = await db
+    const insertedTypes = await writer
       .insert(letterTypes)
       .values([
         {
@@ -362,7 +363,7 @@ export async function ensureSeeded() {
     const typeMap = Object.fromEntries(insertedTypes.map((t) => [t.code, t.id]));
 
     // 6. Seed Letter Classifications
-    const insertedClass = await db
+    const insertedClass = await writer
       .insert(letterClassifications)
       .values([
         {
@@ -401,7 +402,7 @@ export async function ensureSeeded() {
 
     const seedYear = officeYear();
     // 7. Seed Numbering Rules
-    const insertedRules = await db
+    const insertedRules = await writer
       .insert(numberingRules)
       .values([
         {
@@ -446,8 +447,7 @@ export async function ensureSeeded() {
     const ruleMap = Object.fromEntries(insertedRules.map((r) => [r.category, r.id]));
 
     // 8. Seed Demo Users (non-production only)
-    if (process.env.NODE_ENV === 'production') {
-      isSeeded = true;
+    if (company || process.env.NODE_ENV === 'production') {
       return;
     }
     const defaultPwdHash = hashPassword('Demo123!');
@@ -701,7 +701,6 @@ export async function ensureSeeded() {
       }
     }
 
-    isSeeded = true;
   } catch (error) {
     console.error('Failed to seed initial data:', error);
     throw new Error('Failed to initialize database seed data.', { cause: error });
@@ -736,50 +735,16 @@ export async function recordAuditLog(params: {
   });
 }
 
-export async function getOrCreateUser(uid: string, email: string, displayName?: string) {
-  try {
-    await ensureSeeded();
-    const existingByUid = await db.select().from(users).where(eq(users.uid, uid));
-    if (existingByUid.length > 0) {
-      return existingByUid[0];
-    }
-
-    const depts = await db.select().from(departments);
-    const defaultDeptId = process.env.NODE_ENV === 'production' ? null : depts[0]?.id || null;
-
-    const result = await db
-      .insert(users)
-      .values({
-        uid,
-        name: displayName || email.split('@')[0] || 'Pengguna Korporat',
-        email,
-        passwordHash: '',
-        roleCode: 'STAFF', // New Firebase users start as STAFF; SUPER_ADMIN promotes manually
-        departmentId: defaultDeptId,
-        isActive: true,
-        isDemo: false,
-        lastLoginAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: {
-          email,
-          lastLoginAt: new Date(),
-          updatedAt: new Date(),
-        },
-      })
-      .returning();
-
-    return result[0];
-  } catch (error) {
-    console.error('Database query failed in getOrCreateUser:', error);
-    throw new Error('Gagal memverifikasi profil pengguna di database.', { cause: error });
-  }
+// Verified Google accounts must already be members of this company.
+export async function googleMember(uid: string, email: string) {
+  const [member] = await db.select().from(users)
+    .where(eq(users.email, email.trim().toLowerCase()));
+  if (!member || member.isDemo || !member.isActive) return;
+  if (member.uid === uid || member.uid.startsWith('user-') || member.uid.startsWith('admin-init-')) return member;
 }
 
 export async function getUserByUid(uid: string) {
   try {
-    await ensureSeeded();
     const rows = await db.select().from(users).where(eq(users.uid, uid));
     return rows[0] || null;
   } catch (error) {
@@ -877,7 +842,6 @@ export async function previewLetterNumber(params: {
   numberingRuleId?: number;
 }) {
   try {
-    await ensureSeeded();
 
     const [dept] = await db.select().from(departments).where(eq(departments.id, params.departmentId));
     const [lType] = await db.select().from(letterTypes).where(eq(letterTypes.id, params.letterTypeId));
@@ -986,6 +950,7 @@ export async function createOrRegisterLetter(params: {
           return saved;
         }
       }
+      await checkWrite(tx, params.category, params.mode === 'REGISTER' ? 'registrations' : undefined);
       const [dept] = await tx
         .select()
         .from(departments)
@@ -1034,7 +999,7 @@ export async function createOrRegisterLetter(params: {
             updatedAt: new Date(),
           })
           .onConflictDoUpdate({
-            target: numberingCounters.counterKey,
+            target: [numberingCounters.tenantId, numberingCounters.counterKey],
             set: {
               lastSequence: sql`${numberingCounters.lastSequence} + 1`,
               updatedAt: new Date(),
@@ -1120,6 +1085,7 @@ export async function createOrRegisterLetter(params: {
     });
   } catch (error) {
     if (error instanceof DuplicateRequestError) throw error;
+    if (error instanceof PlanError) throw error;
     console.error('Transaction failed in createOrRegisterLetter:', error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menyimpan atau menerbitkan surat.',
@@ -1146,6 +1112,7 @@ export async function publishDraftLetter(params: {
       if (params.restrictedDepartment != null && existing.departmentId !== params.restrictedDepartment) {
         throw new Error('Departemen surat telah berubah.');
       }
+      await checkWrite(tx, existing.category, 'registrations');
       if (existing.status !== 'DRAFT') {
         throw new Error('Hanya surat berstatus Draft yang dapat diterbitkan nomor resminya.');
       }
@@ -1186,7 +1153,7 @@ export async function publishDraftLetter(params: {
           updatedAt: new Date(),
         })
         .onConflictDoUpdate({
-          target: numberingCounters.counterKey,
+          target: [numberingCounters.tenantId, numberingCounters.counterKey],
           set: {
             lastSequence: sql`${numberingCounters.lastSequence} + 1`,
             updatedAt: new Date(),
@@ -1248,6 +1215,7 @@ export async function publishDraftLetter(params: {
       return updatedLetter;
     });
   } catch (error) {
+    if (error instanceof PlanError) throw error;
     console.error('Transaction failed in publishDraftLetter:', error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menerbitkan nomor surat dari draft.',
@@ -1283,6 +1251,7 @@ export async function updateLetterDetails(params: {
       if (!existing) {
         throw new Error('Surat tidak ditemukan.');
       }
+      await checkWrite(tx, existing.category);
       if (existing.status === 'CANCELLED') {
         throw new Error('Surat yang telah dibatalkan tidak dapat diubah kembali.');
       }
@@ -1337,6 +1306,7 @@ export async function updateLetterDetails(params: {
       return updated;
     });
   } catch (error) {
+    if (error instanceof PlanError) throw error;
     console.error('Failed to update letter details:', error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal memperbarui data surat.',
@@ -1359,6 +1329,7 @@ export async function cancelLetter(params: {
       if (!existing) {
         throw new Error('Surat tidak ditemukan.');
       }
+      await checkWrite(tx, existing.category);
       if (existing.status === 'CANCELLED') {
         throw new Error('Surat ini sudah berstatus Dibatalkan.');
       }
@@ -1394,6 +1365,7 @@ export async function cancelLetter(params: {
       return updated;
     });
   } catch (error) {
+    if (error instanceof PlanError) throw error;
     console.error('Failed to cancel letter:', error);
     throw new Error(
       error instanceof Error ? error.message : 'Gagal membatalkan surat.',
@@ -1421,7 +1393,6 @@ export async function queryLetters(filters: {
   limit?: number;
 }) {
   try {
-    await ensureSeeded();
 
     const page = Math.max(1, filters.page || 1);
     const limit = Math.max(1, Math.min(200, filters.limit || 10));
@@ -1493,9 +1464,8 @@ export async function queryLetters(filters: {
   }
 }
 
-export async function getLetterDetailById(letterId: number, staffDepartment?: number) {
+export async function getLetterDetailById(letterId: number, staffDepartment?: number, fullHistory = false) {
   try {
-    await ensureSeeded();
     const rows = await db.select().from(letters).where(and(eq(letters.id, letterId),
       staffDepartment == null ? undefined : and(eq(letters.departmentId, staffDepartment), staffClassificationFilter())
     ));
@@ -1526,7 +1496,7 @@ export async function getLetterDetailById(letterId: number, staffDepartment?: nu
       classification: lClass || null,
       attachments,
       // Snapshots can contain text from an earlier classification or department.
-      historyLogs: staffDepartment == null ? historyLogs : historyLogs.map(log => ({
+      historyLogs: fullHistory && staffDepartment == null ? historyLogs : historyLogs.map(log => ({
         ...log, beforeValueJson: null, afterValueJson: null, metadataJson: null,
         description: 'Aktivitas surat', reason: null,
       })),
@@ -1538,13 +1508,13 @@ export async function getLetterDetailById(letterId: number, staffDepartment?: nu
 }
 
 export async function getDashboardAnalytics(filters: {
+  showAudit: boolean;
   staffOnly?: boolean;
   year?: string;
   month?: string;
   departmentId?: number;
 }) {
   try {
-    await ensureSeeded();
 
     const targetYear = filters.year || String(officeYear());
     const targetMonth = filters.month && filters.month !== 'ALL' ? filters.month.padStart(2, '0') : null;
@@ -1561,7 +1531,7 @@ export async function getDashboardAnalytics(filters: {
       db.select().from(letters).where(whereLetters).orderBy(desc(letters.letterDate), desc(letters.id)),
       db.select().from(departments),
       db.select().from(letterTypes),
-      filters.staffOnly ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
+      filters.staffOnly || !filters.showAudit ? [] : db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10),
     ]);
 
     const deptMap = Object.fromEntries(allDepts.map((d) => [d.id, d]));
@@ -1687,6 +1657,6 @@ export async function ensureIndexes(): Promise<void> {
     sql`CREATE INDEX IF NOT EXISTS idx_letters_created_by ON letters(created_by_uid)`,
   ];
   for (const stmt of indexes) {
-    await db.execute(stmt);
+    await maintenance.execute(stmt);
   }
 }

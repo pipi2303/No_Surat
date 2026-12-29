@@ -40,7 +40,7 @@ def digest(path):
 
 
 def snapshot(database):
-    tables = query(database, "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'login_sessions' ORDER BY tablename").splitlines()
+    tables = query(database, "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('login_sessions', 'admin_invitations') ORDER BY tablename").splitlines()
     counts = {}
     for table in tables:
         if not re.fullmatch('[a-z_][a-z_0-9]*', table):
@@ -67,7 +67,7 @@ if args.operation == 'backup':
     before = snapshot(source)
     with (root / 'database.dump').open('xb') as out:
         subprocess.run(prefix + ['pg_dump'] + user + ['--format=custom',
-                       '--exclude-table-data=public.login_sessions', source], stdout=out, check=True)
+                       '--exclude-table-data=public.login_sessions', '--exclude-table-data=public.admin_invitations', source], stdout=out, check=True)
     checks = {'database.dump': digest(root / 'database.dump')}
     for name in before['files']:
         path = args.uploads / name
@@ -99,6 +99,8 @@ else:
     result = snapshot(db)
     if result != manifest['snapshot'] or query(db, 'SELECT count(*) FROM login_sessions') != '0':
         raise ValueError('Restored database mismatch or active session found')
+    if query(db, "SELECT to_regclass('public.admin_invitations')") and query(db, 'SELECT count(*) FROM admin_invitations') != '0':
+        raise ValueError('Restored database contains administrator invitations')
     args.uploads.mkdir(mode=0o700)
     for name in result['files']:
         shutil.copyfile(root / 'uploads' / name, args.uploads / name)

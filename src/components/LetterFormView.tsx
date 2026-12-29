@@ -1,3 +1,4 @@
+import { useFeatures } from '../lib/featureContext.ts';
 import { applicableRules, officeDate } from '../lib/letterDates.ts';
 import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
@@ -53,6 +54,7 @@ export function LetterFormView({
   onSuccess,
   onCancel,
 }: LetterFormViewProps) {
+  const enabled = useFeatures();
   const activeDepts = departments.filter((d) => d.isActive);
   const activeClass = classifications.filter((c) => c.isActive);
 
@@ -321,7 +323,7 @@ export function LetterFormView({
                 label: 'Surat Internal',
                 desc: 'Komunikasi resmi / SK / Memo antardepartemen',
               },
-            ].map((tab) => (
+            ].filter(tab => enabled[tab.id as LetterCategory]).map((tab) => (
               <button
                 key={tab.id}
                 type="button"
@@ -554,7 +556,7 @@ export function LetterFormView({
               />
             </div>
 
-            <div>
+            {enabled.attachments && <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Lampiran Dokumen (PDF, DOCX, JPG, PNG — Maks 10MB)
               </label>
@@ -591,7 +593,7 @@ export function LetterFormView({
                   </button>
                 )}
               </div>
-            </div>
+            </div>}
           </div>
         </div>
 

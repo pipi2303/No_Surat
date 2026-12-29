@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
-import { apiRequest, setAuthToken } from '../lib/api.ts';
+import { apiRequest, setAuthToken, tenantSlug, selectTenant } from '../lib/api.ts';
 import { DemoAccount, UserProfile } from '../types.ts';
 
 interface LoginViewProps {
@@ -33,6 +33,22 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginViewProps) {
+  const [company, setCompany] = useState(tenantSlug);
+  const [google, setGoogle] = useState(false);
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setGoogle(false);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/auth/google-enabled', {
+          headers: { 'X-Surat-Tenant': company.trim() || 'main' }, signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!controller.signal.aborted) setGoogle(res.ok && data.enabled === true);
+      } catch { /* The password form remains available. */ }
+    }, 350);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [company]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -56,6 +72,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
     setLoading(true);
     setLoadingUid(account?.uid ?? null);
     try {
+      selectTenant(account ? 'main' : company);
       const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify(account
@@ -75,6 +92,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
     setError(null);
     setLoading(true);
     try {
+      selectTenant(company);
       const cred = await signInWithPopup(auth, googleAuthProvider);
       const idToken = 'google:' + cred.user.uid;
       setAuthToken(idToken, null);
@@ -135,6 +153,12 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
 
             {/* Main Credential Form */}
             <form onSubmit={e => { e.preventDefault(); login(); }} className="space-y-4">
+              <label className="block text-xs font-semibold text-slate-700">
+                Kode perusahaan
+                <input value={company} onChange={e => setCompany(e.target.value)} disabled={loading}
+                  autoCapitalize="none" autoComplete="organization" placeholder="main" maxLength={48}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" />
+              </label>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Email Pengguna
@@ -201,14 +225,14 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
             </form>
 
             {/* Divider */}
-            <div className="my-5 flex items-center gap-3">
+            {google && <div className="my-5 flex items-center gap-3">
               <div className="h-px bg-slate-200 flex-1" />
               <span className="text-[11px] text-slate-400 font-medium">atau masuk dengan</span>
               <div className="h-px bg-slate-200 flex-1" />
-            </div>
+            </div>}
 
             {/* Google Sign-In */}
-            <button
+            {google && <button
               type="button"
               disabled={loading}
               onClick={handleGoogleSignIn}
@@ -216,7 +240,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
             >
               <ShieldCheck className="w-4 h-4 text-blue-700" />
               <span>Akun Google Korporat (Single Sign-On)</span>
-            </button>
+            </button>}
           </div>
 
           <div className="mt-3 text-blue-800"><InstallApp /></div>

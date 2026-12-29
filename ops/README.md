@@ -20,4 +20,4 @@ Jalankan di lingkungan uji terisolasi dengan izin membuat database. Tentukan PGD
 python3 ops/recovery.py verify /secure/backups/surat-01 --database nosurat_check_01 --uploads /secure/restore/attachments-01
 ```
 
-Skrip memeriksa SHA-256 arsip dan lampiran, membuat database baru, menjalankan pg_restore, lalu membandingkan jumlah baris setiap tabel dan daftar serta isi lampiran. Tabel login_sessions harus kosong. Database dan direktori hasil uji dipertahankan untuk pemeriksaan. Skrip tidak mengganti database aktif, tidak menjadwalkan pencadangan, dan tidak mengalihkan aplikasi ke hasil pemulihan.
+Skrip memeriksa SHA-256 arsip dan lampiran, membuat database baru, menjalankan pg_restore, lalu membandingkan jumlah baris setiap tabel dan daftar serta isi lampiran. Sesi login dan undangan aktivasi admin tidak dicadangkan. Tabel login_sessions dan admin_invitations harus kosong setelah pemulihan. Terbitkan undangan baru bila perlu. Database dan direktori hasil uji dipertahankan untuk pemeriksaan. Skrip tidak mengganti database aktif, tidak menjadwalkan pencadangan, dan tidak mengalihkan aplikasi ke hasil pemulihan.

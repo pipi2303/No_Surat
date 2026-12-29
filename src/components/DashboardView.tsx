@@ -22,6 +22,7 @@ interface DashboardViewProps {
   departments: Department[];
   onSelectLetter: (letterId: number) => void;
   canCreate: boolean;
+  canViewAudit: boolean;
   onNavigateCreate: (defaultCategory?: 'OUTGOING' | 'INCOMING' | 'INTERNAL') => void;
   dataRevision: number;
   onNavigateCategory: (cat: 'OUTGOING' | 'INCOMING' | 'INTERNAL', filters: ArchiveFilters) => void;
@@ -75,6 +76,7 @@ export function DashboardView({
   departments,
   onSelectLetter,
   canCreate,
+  canViewAudit,
   onNavigateCreate,
   dataRevision,
   onNavigateCategory,
@@ -435,7 +437,7 @@ export function DashboardView({
       {/* Bottom Split: Recent Letters Table & Recent User Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Recent Letters */}
-        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className={`${canViewAudit ? 'lg:col-span-8' : 'lg:col-span-12'} bg-white border border-slate-200 rounded-xl overflow-hidden`}>
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-slate-900">Daftar Surat Terbaru</h3>
@@ -525,10 +527,10 @@ export function DashboardView({
         </div>
 
         {/* Recent Audit Trail Activity */}
-        <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5">
+        {canViewAudit && <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5">
           <div className="mb-4">
             <h3 className="text-sm font-bold text-slate-900">Aktivitas Pengguna Terbaru</h3>
-            <p className="text-xs text-slate-500">Aktivitas seluruh sistem tanpa filter surat</p>
+            <p className="text-xs text-slate-500">Aktivitas perusahaan tanpa filter surat</p>
           </div>
 
           <div className="space-y-3.5">
@@ -550,7 +552,7 @@ export function DashboardView({
               </div>
             ))}
           </div>
-        </div>
+        </div>}
       </div>
     </div>
   );
