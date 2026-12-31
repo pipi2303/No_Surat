@@ -1,3 +1,4 @@
+import { usesEmailOtp } from './emailOtp.ts';
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
 import { Secret, TOTP } from 'otpauth';
 import { sql } from 'drizzle-orm';
@@ -20,6 +21,7 @@ export function validateMfaConfig() {
   else console.warn('MFA belum dikonfigurasi. Tetapkan MFA_ENCRYPTION_KEY sebelum produksi.');
 }
 export function mandatory(user: Identity) {
+  if (usesEmailOtp(user)) return true;
   return (
     !user.isDemo &&
     user.roleCode === 'SUPER_ADMIN' &&
@@ -45,7 +47,7 @@ function open(token: string, context: string) {
 const context = (uid: string) => currentTenant().id + ':' + uid;
 function totp(user: Identity, secret: string) {
   return new TOTP({
-    issuer: 'No Surat',
+    issuer: 'Office Letter System',
     label: currentTenant().slug + ' / ' + user.email,
     secret,
     period: 30,

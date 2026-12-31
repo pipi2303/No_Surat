@@ -40,7 +40,7 @@ export function ActivateAdmin({ slug, token }: { slug: string; token: string }) 
   return (
     <main className="min-h-screen bg-slate-950 grid place-items-center p-4">
       <section className="w-full max-w-md rounded-2xl bg-white p-7 space-y-5 text-sm">
-        <p className="font-mono text-blue-700">No Surat / {slug}</p>
+        <p className="font-mono text-blue-700">Office Letter System / {slug}</p>
         <h1 className="text-xl font-bold">{done ? 'Akun Super Admin aktif' : 'Aktivasi Super Admin'}</h1>
         {done ? (
           <>
@@ -49,7 +49,7 @@ export function ActivateAdmin({ slug, token }: { slug: string; token: string }) 
               {getAuthToken() && ' Keluar dari akun saat ini terlebih dahulu.'}
             </p>
             <a className="block text-blue-700 font-semibold" href="/">
-              Buka No Surat
+              Buka Office Letter System
             </a>
           </>
         ) : (

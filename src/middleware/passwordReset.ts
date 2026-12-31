@@ -1,5 +1,5 @@
 import { newPassword } from '../lib/passwordPolicy.ts';
-import { createTransport } from 'nodemailer';
+import { sendMail } from '../lib/sendMail.ts';
 import { resetMailConfig } from '../lib/resetMailConfig.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
@@ -33,39 +33,16 @@ async function sendReset(email: string, config: NonNullable<ReturnType<typeof re
   const message = {
     from: config.from,
     to: [email],
-    subject: 'Reset your No Surat password (' + slug + ')',
+    subject: 'Reset your Office Letter System password (' + slug + ')',
     text:
-      'Use this link to reset your No Surat password for ' +
+      'Use this link to reset your Office Letter System password for ' +
       slug +
       '. It expires in 15 minutes and works once.\n\n' +
       link +
       '\n\nIf you did not request this, ignore this email. Never share this link.',
   };
   try {
-    if (config.provider === 'smtp') {
-      const transport = createTransport({
-        host: config.host,
-        port: config.port,
-        secure: config.port === 465,
-        requireTLS: true,
-        auth: { user: config.from, pass: config.password },
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 20000,
-        disableFileAccess: true,
-        disableUrlAccess: true,
-      });
-      await transport.sendMail(message);
-    } else {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(10000),
-        headers: { Authorization: 'Bearer ' + config.key, 'Content-Type': 'application/json' },
-        body: JSON.stringify(message),
-      });
-      if (!response.ok) throw new Error('Delivery rejected');
-    }
+    await sendMail(config, message);
   } catch {
     await db.execute(sql`DELETE FROM password_resets WHERE token_hash=${hash}`);
     console.error('Password reset delivery failed', config.provider);

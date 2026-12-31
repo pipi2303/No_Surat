@@ -130,6 +130,10 @@ def inspect_template(config, fresh=False):
     check(env.get('MFA_REQUIRE_ADMINS') == 'true' and
           re.fullmatch('[0-9a-fA-F]{64}', env.get('MFA_ENCRYPTION_KEY') or ''),
           'Gunakan kunci MFA tetap 32 byte dalam format hex dan wajibkan MFA admin.')
+    owner_otp = env.get('OWNER_EMAIL_OTP', 'false')
+    check(owner_otp in ('true', 'false') and
+          (owner_otp != 'true' or (env.get('PLATFORM_OWNER_UID') or '').strip()),
+          'Periksa OWNER_EMAIL_OTP dan UID pemilik platform.')
     password = env.get('SQL_PASSWORD') or ''
     check(env.get('SQL_USER') == 'nosurat_web' and len(password) >= 24 and
           password == migration.get('SQL_WEB_PASSWORD') and password != migration.get('SQL_PASSWORD'),

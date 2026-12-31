@@ -45,8 +45,18 @@ async function verify(browser,role,account,emptyMaster=false) {
       ['Buat / Registrasi Surat',create],['Laporan Surat',report],
       ['Audit Trail',admin || role==='AUDITOR'],['Manajemen Pengguna',admin],
       ['Paket & Fitur',role==='SUPER_ADMIN'],['Pengaturan & Uji Sistem',role==='SUPER_ADMIN'],
-      ['Kelola Perusahaan',role==='SUPER_ADMIN']
+      ['Kelola Perusahaan',role==='SUPER_ADMIN'],['Dashboard Multi-Tenant',role==='SUPER_ADMIN']
     ]) assert.equal(await nav(label).count(),Number(allowed),role+' '+label);
+    if (role==='SUPER_ADMIN') {
+      await main.getByRole('heading',{name:'Dashboard Multi-Tenant'}).waitFor();
+      await main.getByRole('button',{name:/Total perusahaan/}).click();
+      await main.getByRole('heading',{name:'Kelola Perusahaan'}).waitFor();
+      assert.equal(await main.getByLabel('Filter perusahaan').inputValue(), 'all');
+      await nav('Dashboard Multi-Tenant').click();
+      await main.getByRole('button',{name:/Mencapai kuota/}).click();
+      assert.equal(await main.getByLabel('Filter perusahaan').inputValue(), 'limit');
+      await nav('Dashboard Surat').click();
+    }
     await nav('Departemen').click();
     await main.getByRole('columnheader',{name:'Nama Departemen'}).waitFor();
     assert.equal(await button('Tambah Departemen').count(),Number(admin),role+' master');

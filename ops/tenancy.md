@@ -12,7 +12,7 @@ Ikuti [panduan produksi Fase 12](production.md) dengan PostgreSQL 16 khusus apli
 
 ## Login dan keanggotaan
 
-Kolom kode perusahaan memakai slug, misalnya `main` atau `beta`. Klien API mengirim `X-Surat-Tenant` saat login dan pada setiap permintaan termasuk unduhan. Tanpa header, aplikasi memilih `main`. Slug bukan bukti akses. Sesi kredensial terikat pada perusahaan dan Google membutuhkan email terverifikasi yang telah didaftarkan di perusahaan tersebut. Akun Google lama dengan UID Firebase juga harus cocok dengan UID terdaftar.
+Kolom kode perusahaan memakai slug, misalnya `main` atau `beta`. Klien API mengirim `X-Surat-Tenant` saat login dan pada setiap permintaan termasuk unduhan. Tanpa header, aplikasi memilih `main`. Slug bukan bukti akses. Sesi kredensial terikat pada perusahaan. Login memerlukan email dan kata sandi.
 
 Satu baris users mewakili satu akun perusahaan. View `tenant_memberships` menampilkan keanggotaan, role, departemen dan status dari baris tersebut. Email dapat dipakai di beberapa perusahaan dengan UID internal, password dan hak akses yang independen. Keluar lalu masuk dengan kode lain untuk berpindah. Browser menggunakan satu cookie sesi password per origin, sehingga tab lama perlu masuk lagi jika cookie diganti.
 
@@ -61,11 +61,11 @@ Untuk mengaktifkan kembali akses setelah masa berakhir, pilih **Perpanjang paket
 | Professional | 25 | 25 | 1.000 | 10.240 MiB |
 | Enterprise | Tanpa batas | Tanpa batas | Tanpa batas | Tanpa batas |
 
-Semua tenant lama dan baru mulai dengan Enterprise. Pengaturan laporan dan audit lama dipertahankan. Starter menyertakan surat keluar, laporan, CSV dan cetak. Professional menyertakan semua fitur kecuali Google SSO. Enterprise menyertakan semuanya. Paket adalah preset teknis, tanpa tagihan otomatis.
+Semua tenant lama dan baru mulai dengan Enterprise. Pengaturan laporan dan audit lama dipertahankan. Starter menyertakan surat keluar, laporan, CSV dan cetak. Professional dan Enterprise menyertakan semua fitur dengan kuota berbeda. Paket adalah preset teknis, tanpa tagihan otomatis.
 
 1. Operator memilih kode perusahaan dan paket. Pilihan Add-on memberikan akses tambahan, Blokir menutup akses. Pilihan Paket mengikuti preset. Mengubah paket mereset angka kuota dan mempertahankan add-on, blokir dan preferensi perusahaan.
 2. Isikan kuota khusus jika perlu. Nilai 0 menghentikan penambahan. Kolom kosong berarti tanpa batas. Pengguna dan departemen nonaktif tidak dihitung. Aktivasi ulang diperiksa seperti penambahan.
-3. Simpan perubahan. Admin perusahaan dapat mematikan dan mengaktifkan kembali fitur yang diberikan. CSV dan Excel memerlukan laporan aktif. Pengaturan Google hanya dapat dimatikan jika ada Super Admin dengan kata sandi. Pastikan kredensial tersebut berfungsi sebelum mematikan SSO.
+3. Simpan perubahan. Admin perusahaan dapat mematikan dan mengaktifkan kembali fitur yang diberikan. CSV dan Excel memerlukan laporan aktif.
 4. API membaca konfigurasi setiap permintaan. Muat ulang halaman lain untuk menyelaraskan menu. Jika dua admin mengedit bersamaan, versi lama ditolak. Muat ulang lalu tinjau perubahan sebelum menyimpan kembali.
 
 Pemakaian registrasi dihitung dari catatan REGISTER_LETTER mulai awal bulan WIB. Draft belum mengonsumsi kuota. Pembatalan tidak mengembalikannya. Riwayat sebelum migrasi bergantung pada kelengkapan audit lama. Penyimpanan menghitung jumlah byte lampiran yang tercatat, 1 MiB sama dengan 1.048.576 byte. Tidak ada penghapusan otomatis ketika kuota turun. Arsip dan unduhan lama tetap tersedia sesuai hak pengguna. Kategori yang dimatikan menjadi hanya baca. Menonaktifkan kelola lampiran memblokir unggah dan hapus. Penonaktifan audit lengkap menyembunyikan daftar audit, aktivitas dashboard dan snapshot detail.
@@ -102,7 +102,7 @@ Masuk di `main` menggunakan kata sandi akun yang ditunjuk melalui `PLATFORM_OWNE
 
 **Tangguhkan** memerlukan alasan. Akses API tenant ditutup, sesi kata sandi dan undangan dicabut. Permintaan yang sudah selesai dan data yang sudah dimuat pada perangkat pengguna tidak dapat ditarik kembali. Arsip, lampiran, akun, pengaturan dan nomor yang sudah digunakan tetap tersimpan. Tenant utama tidak dapat ditangguhkan.
 
-**Aktifkan kembali** memerlukan alasan dan membuka login baru. Sesi lama tetap tidak berlaku. SSO memerlukan autentikasi Google baru. Buat undangan baru jika onboarding belum selesai. Setelah pemulihan database, terbitkan ulang semua undangan yang diperlukan.
+**Aktifkan kembali** memerlukan alasan dan membuka login baru. Sesi lama tetap tidak berlaku. Buat undangan baru jika onboarding belum selesai. Setelah pemulihan database, terbitkan ulang semua undangan yang diperlukan.
 
 ### Uji dashboard
 
@@ -156,7 +156,7 @@ Migrasi 8 menambahkan tabel custom_roles dengan RLS dan referensi gabungan perus
 2. Gunakan kunci yang sama pada semua replika. Simpan salinan terenkripsi terpisah dari backup PostgreSQL. Jangan menimpa atau mengganti kunci saat memperbarui aplikasi. Belum ada migrasi rotasi kunci. Kunci lama diperlukan untuk membaca rahasia TOTP pada backup dan akun yang sudah aktif.
 3. Untuk produksi, tetapkan `MFA_REQUIRE_ADMINS=true`. Server menolak startup jika kunci kosong atau salah format. Mode kompatibilitas `auto` mewajibkan MFA untuk Super Admin termasuk operator platform hanya bila kunci tersedia. Mode `false` mengizinkan pendaftaran sukarela. Akun yang sudah mendaftar tetap memerlukan faktor kedua di semua mode.
 4. Pastikan waktu server sinkron, aplikasi dilayani lewat HTTPS dan setiap administrator memiliki aplikasi Authenticator. Daftarkan admin di lingkungan tepercaya sebelum membuka akses umum. Hindari membagikan akun. Siapkan admin cadangan.
-5. Pastikan migrasi versi 9 sudah diterapkan. Uji login, logout, pemulihan, dan pencabutan sesi pada lingkungan uji. Sesi Google lama perlu login ulang. Klien Google menggunakan ID token baru untuk pertukaran sesi di `POST /api/auth/login` melalui properti `googleToken`. API bisnis hanya menerima sesi No Surat. Akses operator tetap mensyaratkan login kata sandi.
+5. Pastikan migrasi versi 9 sudah diterapkan. Uji login, logout, pemulihan, dan pencabutan sesi pada lingkungan uji. Sesi Google lama tidak berlaku. Pastikan akun lama memiliki kata sandi atau akses pemulihan sebelum pembaruan. API bisnis hanya menerima sesi Office Letter System. Akses operator tetap mensyaratkan login kata sandi.
 
 ### Penggunaan dan pemulihan
 
@@ -164,3 +164,15 @@ Migrasi 8 menambahkan tabel custom_roles dengan RLS dan referensi gabungan perus
 - Daftarkan akun opsional melalui Keamanan Akun. Simpan delapan kode pemulihan di tempat aman terpisah. Bila ponsel hilang, gunakan satu kode untuk masuk dan kode lain bersama kata sandi saat mengganti Authenticator. Siapkan kode cadangan baru sebelum habis. Kode lama tidak berlaku setelah diganti. Reset kata sandi via email tidak menghapus MFA. Jika seluruh faktor dan kode hilang, tidak tersedia jalur pemulihan mandiri.
 - Perubahan keamanan mengakhiri sesi dan tautan reset terkait. Setiap sesi memiliki batas absolut delapan jam dan batas tidak aktif 30 menit sejak permintaan terautentikasi terakhir. Pencabutan berlaku pada permintaan berikutnya. Label perangkat berasal dari User-Agent dan hanya merupakan petunjuk.
 - Gunakan server localhost dan database uji yang masih baru, bukan produksi. Jalankan `node --import tsx tests/security.integration.ts` dengan MFA wajib, akun main sebagai operator dan akun beta yang belum terdaftar MFA. Gunakan QA_PORT, QA_EMAIL, QA_MAIN_PASSWORD dan QA_BETA_PASSWORD. Uji ini mengubah akun dan membuat data. Gunakan database terpisah tanpa kewajiban MFA untuk suite lama yang menguji login satu langkah.
+
+### Verifikasi admin utama
+
+Secara bawaan `OWNER_EMAIL_OTP=false` mempertahankan Authenticator. Pastikan `PLATFORM_OWNER_UID` cocok dengan Super Admin pinus.admin888@gmail.com di tenant main. Setelah uji pengiriman dan konfirmasi penerimaan, setel `OWNER_EMAIL_OTP=true` pada layanan app lalu buat ulang container app. Login dan perubahan kata sandi menggunakan OTP email terpisah. Uji login melalui jendela privat. Jika pengiriman bermasalah, operator server dapat mengembalikan pengaturan ke false dan membuat ulang app untuk memakai Authenticator yang telah terdaftar. Jangan menghapus kunci MFA atau data enrollment lama. Konfigurasikan pengirim seperti pada pemulihan kata sandi sebelum deployment. Jika pengiriman gagal, verifikasi ditolak. OTP berlaku lima menit, hanya sekali pakai, dan hilang saat proses aplikasi dimulai ulang. Gunakan satu replika aplikasi. Akun lain tetap mengikuti kebijakan MFA tenant.
+
+### Dashboard Multi-Tenant
+
+Operator platform masuk melalui tenant `main` dengan akun Super Admin yang UID-nya cocok dengan `PLATFORM_OWNER_UID`. Setelah login, halaman awal menampilkan ringkasan perusahaan. **Dashboard Surat** membuka ruang kerja surat perusahaan utama. Super Admin tenant biasa tetap masuk ke dashboard surat dan hanya dapat mengatur fitur perusahaannya sendiri.
+
+Setiap kartu menghitung perusahaan unik dalam satu kategori. Sebuah perusahaan bisa muncul pada beberapa kartu. Misalnya, tiga undangan terbuka milik satu perusahaan dihitung sebagai satu perusahaan. Pilih kartu untuk membuka daftar yang sudah difilter. **Kelola Perusahaan** membuka semua perusahaan, termasuk pengelolaan admin dan undangan. **Paket & Fitur** mengatur paket, kuota, dan masa berlaku. Daftar paket yang perlu ditinjau menampilkan maksimal enam perusahaan dan mengarah langsung ke pengaturan paket masing-masing.
+
+Saat mengaktifkan pemilik, pastikan identitas, tenant, dan MFA sudah benar. Cabut sesi serta tautan reset lama akun tersebut sebelum menerapkan UID. Pemulihan kata sandi mandiri untuk pemilik platform diblokir. Simpan akses pemulihan administratif dengan aman.

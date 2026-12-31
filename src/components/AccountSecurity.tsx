@@ -13,6 +13,7 @@ type Session = {
   current: boolean;
 };
 type Status = {
+  emailOtp: boolean;
   enabled: boolean;
   available: boolean;
   mandatory: boolean;
@@ -43,6 +44,7 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [action, setAction] = useState<Action>();
+  const [otpSent, setOtpSent] = useState(false);
   const [setup, setSetup] = useState<Setup>();
   const [codes, setCodes] = useState<string[]>();
   const [done, setDone] = useState(false);
@@ -60,6 +62,7 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
   function choose(next?: Action) {
     guard.saved();
     setAction(next);
+    setOtpSent(false);
     setSetup(undefined);
     setError('');
   }
@@ -89,10 +92,11 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
     setError('');
     setBusy(true);
     try {
-      const result = await apiRequest<{ setup?: Setup; codes?: string[] }>('/api/security/change', {
+      const result = await apiRequest<{ emailOtp?: boolean; setup?: Setup; codes?: string[] }>('/api/security/change', {
         method: 'POST',
         body: JSON.stringify({ ...data, action: start ? 'setup' : action, ticket: setup?.ticket }),
       });
+      if (result.emailOtp) { setOtpSent(true); return; }
       if (result.setup) {
         setSetup(result.setup);
         return;
@@ -147,7 +151,7 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
                 {status.enabled ? 'Aktif' : 'Belum aktif'}
               </span>
             </div>
-            {status.enabled && (
+            {status.emailOtp ? <p>Verifikasi wajib melalui OTP email.</p> : status.enabled && (
               <p>
                 Tersisa {status.remaining} kode pemulihan.{' '}
                 {status.mandatory ? 'MFA wajib untuk akun ini.' : ''}
@@ -167,7 +171,7 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
                     Ganti kata sandi
                   </button>
                 )}
-                {status.available &&
+                {status.available && !status.emailOtp &&
                   (status.enabled
                     ? (['replace', 'codes', ...(!status.mandatory ? ['disable'] : [])] as Action[])
                     : (['enable'] as Action[])
@@ -220,9 +224,9 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
                     </label>
                   </>
                 )}
-                {status.enabled && !starting && (
+                {status.enabled && !starting && (!status.emailOtp || otpSent) && (
                   <label className="block font-semibold">
-                    Kode Authenticator saat ini atau kode pemulihan
+                    {status.emailOtp ? 'Masukkan OTP dari email (berlaku 5 menit)' : 'Kode Authenticator saat ini atau kode pemulihan'}
                     <input
                       className={field}
                       autoComplete="one-time-code"
@@ -250,7 +254,7 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
                 )}
                 <div className="flex gap-3">
                   <button className="bg-blue-700 text-white rounded-lg py-2 px-4">
-                    {starting ? 'Tampilkan QR' : 'Simpan perubahan'}
+                    {status.emailOtp && !otpSent ? 'Kirim OTP ke email' : starting ? 'Tampilkan QR' : 'Simpan perubahan'}
                   </button>
                   <button className={button} type="button" onClick={() => choose()}>
                     Batal
@@ -277,7 +281,7 @@ export function AccountSecurity({ demo }: { demo: boolean }) {
                 <div className="min-w-0 flex-1">
                   <strong>
                     {s.current ? 'Perangkat ini' : 'Sesi lain'} ·{' '}
-                    {s.provider === 'google' ? 'Google' : 'Kata sandi'}
+                    Kata sandi
                   </strong>
                   <div className="text-xs truncate text-slate-500" title={s.device}>
                     {s.device}

@@ -2,7 +2,7 @@ export const featureLabels = {
   OUTGOING: 'Surat keluar', INCOMING: 'Surat masuk', INTERNAL: 'Surat internal',
   attachments: 'Kelola lampiran', reports: 'Laporan', csv: 'Ekspor CSV',
   excel: 'Ekspor Excel', print: 'Cetak / PDF', json: 'Ekspor JSON surat',
-  auditTrail: 'Audit lengkap', google: 'Google SSO',
+  auditTrail: 'Audit lengkap',
 };
 export const quotaLabels = {
   users: 'Pengguna aktif', departments: 'Departemen aktif',
@@ -21,7 +21,7 @@ export const plans: Record<'Starter' | 'Professional' | 'Enterprise', { included
     limits: { users: 5, departments: 10, registrations: 100, storage: 1024 },
   },
   Professional: {
-    included: features.filter(k => k !== 'google'),
+    included: features,
     limits: { users: 25, departments: 25, registrations: 1000, storage: 10240 },
   },
   Enterprise: {
@@ -57,5 +57,6 @@ export function readPolicy(row?: { policy?: Policy; reports?: boolean; audit_tra
   const blocked = new Set(policy.blocked);
   if (row?.reports === false) blocked.add('reports');
   if (row?.audit_trail === false) blocked.add('auditTrail');
-  return { ...policy, blocked: [...blocked] };
+  return { ...policy, blocked: [...blocked].filter(k => features.includes(k)),
+    addons: policy.addons.filter(k => features.includes(k)), disabled: policy.disabled.filter(k => features.includes(k)) };
 }

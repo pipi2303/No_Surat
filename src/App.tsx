@@ -3,7 +3,6 @@ import { useOverlay } from './lib/useOverlay.ts';
 import { ShieldCheck as SecurityIcon } from 'lucide-react';
 import { admins, editors, reviewers, roleFeatures, superAdmins } from './lib/roleAccess.ts';
 import { FeatureContext, GrantContext } from './lib/featureContext.ts';
-import { auth } from './lib/firebase.ts';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -85,6 +84,7 @@ type NavPage =
   | 'LETTERS_INTERNAL'
   | 'CREATE_LETTER'
   | 'MASTER_DATA'
+  | 'PLATFORM_HOME'
   | 'PLATFORM'
   | 'SUBSCRIPTION'
   | 'REPORTS'
@@ -120,6 +120,7 @@ export default function App() {
   }, [initializing]);
 
   // Navigation State
+  const [platformFilter, setPlatformFilter] = useState('all');
   const [activePage, setActivePage] = useState<NavPage>('DASHBOARD');
   const [defaultCreateCategory, setDefaultCreateCategory] = useState<LetterCategory>('OUTGOING');
   const [masterSubTab, setMasterSubTab] = useState<
@@ -198,6 +199,7 @@ export default function App() {
 
       if (token !== getAuthToken()) return false;
       setStartupFailed(false);
+      if (!isAuthenticated) setActivePage(meRes.user.platformOperator ? 'PLATFORM_HOME' : 'DASHBOARD');
       setCurrentUser(meRes.user);
       setDepartments(masterRes.departments);
       setLetterTypes(masterRes.letterTypes);
@@ -279,7 +281,6 @@ export default function App() {
     }
     setAuthToken(null, null);
     setStartupFailed(false);
-    await auth.signOut().catch(() => {});
     setSelectedLetterId(null);
     setActivePage('DASHBOARD');
     setCurrentUser(null);
@@ -302,7 +303,7 @@ export default function App() {
         <div className="text-center space-y-2">
           <AppLogo className="size-16 mx-auto" />
           <div className="text-sm font-bold text-slate-900">
-            Office Letter Management System
+            Office Letter System
           </div>
           <div role="status" className="text-sm text-slate-600">
             {loggingOut ? 'Keluar dari aplikasi…' : slowStartup ? 'Koneksi lambat. Masih memuat data perusahaan…' : 'Memuat profil dan data perusahaan…'}
@@ -346,6 +347,7 @@ export default function App() {
   }
 
   const role = currentUser.roleCode;
+  const platformPage = currentUser.platformOperator && ['PLATFORM_HOME','PLATFORM','SUBSCRIPTION'].includes(activePage);
   const grants = currentUser.grants ?? [];
   const features = roleFeatures(role, currentUser.tenant!.features);
   const enabled = grants.includes('report:export') ? features : { ...features, csv:false, excel:false, print:false, json:false };
@@ -358,7 +360,7 @@ export default function App() {
   const navigateTo = (page: NavPage, query = '', saved = false, filters?: ArchiveFilters) => {
     if (!saved && !guard.canLeave()) return false;
     guard.saved();
-    if (page === 'SUBSCRIPTION' || page === 'PLATFORM') setToast(null);
+    if (page === 'SUBSCRIPTION' || page === 'PLATFORM' || page === 'PLATFORM_HOME') setToast(null);
     if (page !== 'SUBSCRIPTION') setPackageSlug('');
     setArchiveFilters(filters);
     setGlobalSearchQuery(query);
@@ -436,10 +438,26 @@ export default function App() {
 
           {/* Primary Navigation Menu (Role-Based) */}
           <nav aria-label="Menu aplikasi" className="space-y-5 text-xs">
+            {currentUser.platformOperator && (
+              <div className="space-y-1">
+                <div className="px-2.5 text-[10px] font-semibold tracking-wider text-blue-300 uppercase mb-1.5">Platform Owner</div>
+                {([
+                  ['PLATFORM_HOME', 'Dashboard Multi-Tenant', LayoutDashboard],
+                  ['PLATFORM', 'Kelola Perusahaan', Building2],
+                  ['SUBSCRIPTION', 'Paket & Fitur', Settings],
+                ] as const).map(([page, label, Icon]) => (
+                  <button key={page} type="button" aria-current={activePage === page ? 'page' : undefined}
+                    onClick={() => { if (navigateTo(page)) setPlatformFilter('all'); }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium cursor-pointer ${activePage === page ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800 hover:text-white'}`}>
+                    <Icon className="w-4 h-4 shrink-0" />{label}
+                  </button>
+                ))}
+              </div>
+            )}
             {/* Dashboard & Registrasi */}
             <div className="space-y-1">
               <div className="px-2.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase mb-1.5">
-                Utama
+                {currentUser.platformOperator ? 'Administrasi Surat' : 'Utama'}
               </div>
               <button aria-current={activePage === 'DASHBOARD' ? 'page' : undefined}
                 type="button"
@@ -451,7 +469,7 @@ export default function App() {
                 }`}
               >
                 <LayoutDashboard className="w-4 h-4 shrink-0" />
-                <span>Dashboard Eksekutif</span>
+                <span>{currentUser.platformOperator ? 'Dashboard Surat' : 'Dashboard Eksekutif'}</span>
               </button>
 
               {canCreateLetter && (
@@ -598,14 +616,7 @@ export default function App() {
                 </button>
               )}
 
-              {currentUser.platformOperator && (
-                <button aria-current={activePage === 'PLATFORM' ? 'page' : undefined} type="button" onClick={() => navigateTo('PLATFORM')}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium cursor-pointer ${activePage === 'PLATFORM' ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
-                  <Building2 className="w-4 h-4" /> Kelola Perusahaan
-                </button>
-              )}
-
-              {role === 'SUPER_ADMIN' && (
+              {role === 'SUPER_ADMIN' && !currentUser.platformOperator && (
                 <button aria-current={activePage === 'SUBSCRIPTION' ? 'page' : undefined} type="button" onClick={() => navigateTo('SUBSCRIPTION')}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg font-medium cursor-pointer ${activePage === 'SUBSCRIPTION' ? 'bg-blue-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
                   <Settings className="w-4 h-4" /> Paket & Fitur
@@ -682,15 +693,16 @@ export default function App() {
             </button>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                {companySettings?.companyName || 'PT Nusantara Teknologi Mandiri'}
+                {platformPage ? 'Office Letter System' : companySettings?.companyName || 'Pinus Teknologi Dashboard'}
               </h1>
               <p className="text-[11px] text-slate-500 truncate hidden xl:block">
-                Office Letter Management System · Direktori Penomoran & Arsip Resmi
+                {platformPage ? 'Platform Owner · Pengelolaan tenant' : 'Office Letter System · Direktori Penomoran & Arsip Resmi'}
               </p>
             </div>
           </div>
 
           {/* Center Zone: Global Search Bar Across All Categories */}
+          {!platformPage && (
           <div className="order-3 lg:order-2 min-w-0 w-full lg:w-auto lg:flex-1 flex justify-center">
             <GlobalSearchBar
               key={archiveNavigation}
@@ -704,6 +716,7 @@ export default function App() {
               }}
             />
           </div>
+          )}
 
           {/* Right Zone: Instant Role Switcher & Primary Action */}
           <div className="order-2 lg:order-3 flex items-center gap-3 shrink-0">
@@ -722,7 +735,7 @@ export default function App() {
               </select>
             </div>}
 
-            {canCreateLetter && (
+            {!platformPage && canCreateLetter && (
               <button
                 type="button"
                 onClick={() => {
@@ -836,8 +849,11 @@ export default function App() {
             />
           )}
 
-          {currentUser.platformOperator && activePage === 'PLATFORM' && (
-            <PlatformView onPackage={slug => {
+          {currentUser.platformOperator && (activePage === 'PLATFORM' || activePage === 'PLATFORM_HOME') && (
+            <PlatformView key={archiveNavigation} dashboard={activePage === 'PLATFORM_HOME'}
+              initialFilter={platformFilter}
+              onFilter={filter => { if (navigateTo('PLATFORM')) setPlatformFilter(filter); }}
+              onPackage={slug => {
               if (navigateTo('SUBSCRIPTION')) setPackageSlug(slug);
             }} onUsers={() => navigateTo('USER_MANAGEMENT')} />
           )}

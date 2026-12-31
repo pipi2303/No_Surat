@@ -58,7 +58,7 @@ async function check(page) {
   await page.context().setOffline(true);
   await page.getByText(/Anda offline/).waitFor();
   await page.reload();
-  await page.getByText('Tidak dapat terhubung ke No Surat').waitFor();
+  await page.getByText('Tidak dapat terhubung ke Office Letter System').waitFor();
   await page.context().setOffline(false);
   await page.getByText('Coba lagi').click();
   await menu.waitFor();

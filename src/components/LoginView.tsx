@@ -39,12 +39,18 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
   };
 
   type SignedIn = { token: string; user: UserProfile; codes?: string[] };
-  type Challenge = { challenge: 'setup' | 'required'; setup?: Setup };
+  type Challenge = { challenge: 'setup' | 'required' | 'email'; setup?: Setup };
   const [pending, setPending] = useState<Challenge | null>(null);
   const [signed, setSigned] = useState<SignedIn | null>(null);
   const [code, setCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  React.useEffect(() => {
+    if (!cooldown) return;
+    const timer = setTimeout(() => setCooldown(seconds => seconds - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
 
-  const login = async (account?: DemoAccount) => {
+  const login = async (account?: DemoAccount, resend = false) => {
     if (loading) return;
     if (account) handleSelectAccountPreset(account);
     setLoading(true);
@@ -59,11 +65,12 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
         method: 'POST',
         body: JSON.stringify({
           ...credentials,
-          code: code.trim() || undefined,
+          code: resend ? undefined : code.trim() || undefined,
           ticket: pending?.setup?.ticket,
         }),
       });
       if ('challenge' in result) {
+        if (result.challenge === 'email') setCooldown(60);
         setPending(result);
         setShowPassword(false);
         return;
@@ -123,7 +130,9 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
           }}
         >
           <h2 className="font-bold text-lg">{pending.setup ? 'Aktifkan MFA' : 'Verifikasi dua langkah'}</h2>
-          {pending.setup ? (
+          {pending.challenge === 'email' ? (
+            <p>Kode OTP 6 digit dikirim ke {email.trim()}. Kode berlaku 5 menit dan hanya bisa dipakai sekali.</p>
+          ) : pending.setup ? (
             <Authenticator setup={pending.setup} />
           ) : (
             <p>
@@ -137,8 +146,9 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
               autoFocus
               required
               autoComplete="one-time-code"
-              inputMode={pending.setup ? 'numeric' : 'text'}
-              maxLength={32}
+              inputMode={pending.challenge === 'required' ? 'text' : 'numeric'}
+              maxLength={pending.challenge === 'email' ? 6 : 32}
+              pattern={pending.challenge === 'email' ? '[0-9]{6}' : undefined}
               value={code}
               onChange={(e) => setCode(e.target.value)}
               disabled={loading}
@@ -147,6 +157,11 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
           <button className="auth-submit" disabled={loading}>
             Verifikasi
           </button>
+          {pending.challenge === 'email' && (
+            <button type="button" disabled={loading || cooldown > 0} className="block text-blue-700 disabled:text-slate-500" onClick={() => login(undefined, true)}>
+              {cooldown ? 'Kirim ulang OTP dalam ' + cooldown + ' detik' : 'Kirim ulang OTP'}
+            </button>
+          )}
           <button type="button" disabled={loading} className="text-blue-700" onClick={() => change('login')}>
             Kembali ke login
           </button>

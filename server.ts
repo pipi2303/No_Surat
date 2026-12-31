@@ -3,7 +3,7 @@ import { readCapacity } from './src/middleware/readCapacity.ts';
 import { databaseFailure } from './src/db/writeQueue.ts';
 import { safeAudit } from './src/lib/auditPrivacy.ts';
 import { newPassword } from './src/lib/passwordPolicy.ts';
-import { adminAuth } from './src/lib/firebase-admin.ts';
+import { usesEmailOtp, emailFactor, validateOwnerOtp } from './src/lib/emailOtp.ts';
 import { checkFactor, enroll, mandatory, setup, validateMfaConfig } from './src/lib/mfa.ts';
 import { accountSecurity } from './src/middleware/accountSecurity.ts';
 import { customRoleRoutes, validateAssignment } from './src/middleware/customRoles.ts';
@@ -48,7 +48,6 @@ import {
 } from './src/db/schema.ts';
 import {
   authenticateWithCredentials,
-  googleMember,
   cancelLetter,
   createOrRegisterLetter,
   DuplicateRequestError, visibleLevels, visibleClassificationFilter,
@@ -114,12 +113,12 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
       "default-src 'self'",
       "object-src 'none'",
       process.env.NODE_ENV === 'production'
-        ? "script-src 'self' https://www.gstatic.com https://apis.google.com"
-        : "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://apis.google.com",
+        ? "script-src 'self'"
+        : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https:",
-      "connect-src 'self' https://*.googleapis.com https://*.firebase.com wss://*.firebaseio.com",
-      "frame-src 'self' blob: https://accounts.google.com https://*.firebaseapp.com",
+      "connect-src 'self'",
+      "frame-src 'self' blob:",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -172,7 +171,7 @@ app.use('/api', express.json({ limit: '2mb' }));
 
 app.use('/api', readCapacity(pool.options.max ?? 10));
 
-// The slug selects a candidate company. Each session or Google membership
+// The slug selects a candidate company. Each session
 // is subsequently verified within that company's restricted DB context.
 app.use('/api', async (req, res, next) => {
   if (req.path === '/health' || req.path === '/openapi.json') return next();
@@ -298,10 +297,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const factorFields = {code:z.string().trim().max(32).optional(), ticket:z.string().max(1024).optional()};
-    const parsed=z.union([
-      z.object({email:z.string().email(),password:z.string().min(1).max(1024),...factorFields}).strict(),
-      z.object({googleToken:z.string().min(1).max(8192),...factorFields}).strict()
-    ]).safeParse(req.body);
+    const parsed=z.object({email:z.string().email(),password:z.string().min(1).max(1024),...factorFields}).strict().safeParse(req.body);
     if (!parsed.success) return res.status(400).json({error:'Periksa data login.'});
     const input=parsed.data;
     const failedLogin = async (factor: 'credentials' | 'invalid' | 'blocked' | 'unavailable') => {
@@ -311,28 +307,14 @@ app.post('/api/auth/login', async (req, res) => {
         action:factor === 'credentials' ? 'LOGIN_FAILED' : 'MFA_FAILED',
         entityType:'AUTH', entityId:'anonymous',
         description:factor === 'credentials' ? 'Login gagal.' : 'Verifikasi MFA gagal.',
-        metadata:{provider:'googleToken' in input ? 'google' : 'password', factor},
+        metadata:{provider:'password', factor},
       });
     };
-    let google: {uid:string;authTime:number;email:string}|undefined;
-    if ('googleToken' in input) {
-      if (!currentTenant().features.google) return res.status(403).json({error:'Google SSO tidak aktif.'});
-      const decoded=await adminAuth.verifyIdToken(input.googleToken).catch(()=>null);
-      if(!decoded?.email_verified || !decoded.email || decoded.firebase.sign_in_provider!=='google.com' ||
-        Date.now()-decoded.auth_time*1000>600000) {
-        await failedLogin('credentials');
-        return res.status(401).json({error:'Silakan ulangi login Google.'});
-      }
-      const member=await googleMember(decoded.uid,decoded.email);
-      if(!member) { await failedLogin('credentials'); return res.status(403).json({error:'Akun Google tidak tersedia.'}); }
-      google={uid:member.uid,authTime:decoded.auth_time*1000,email:member.email};
-    }
     const result=await db.transaction(async tx=>{
-      const user='password' in input ? await authenticateWithCredentials(input.email,input.password,tx)
-        : (await tx.select().from(users).where(eq(users.uid,google!.uid)).for('update'))[0];
-      if (!user || !user.isActive || (google && (user.isDemo || user.email!==google.email ||
-        (user.revokedBefore && google.authTime<=user.revokedBefore.getTime())))) return null;
-      const factor=await checkFactor(tx,user,input.code);
+      const user=await authenticateWithCredentials(input.email,input.password,tx);
+      if (!user || !user.isActive) return null;
+      const factor=usesEmailOtp(user) ? await emailFactor(user,'login',input.code) : await checkFactor(tx,user,input.code);
+      if (factor==='email') return {challenge:'email'} as const;
       let codes:string[]|undefined;
       if(factor==='off' && mandatory(user)){
         if(!input.ticket)return {challenge:'setup',setup:setup(user)} as const;
@@ -341,7 +323,7 @@ app.post('/api/auth/login', async (req, res) => {
       }else if(factor==='required'||factor==='blocked'||factor==='invalid'||factor==='unavailable'){
         return {challenge:factor} as const;
       }
-      const provider=google?'google':'password';
+      const provider='password';
       await tx.execute(sql`UPDATE users SET last_login_at=now() WHERE uid=${user.uid}`);
       await recordAuditLog({userUid:user.uid,userName:user.name,userRole:user.roleCode,action:'LOGIN',
         entityType:'AUTH',entityId:user.uid,description:'Login berhasil.',
@@ -532,7 +514,6 @@ app.post('/api/auth/activate-admin', (req, res, next) => {
 }, activateAdmin);
 app.use('/api/custom-roles', customRoleRoutes);
 app.use('/api/subscriptions', subscriptions);
-app.get('/api/auth/google-enabled', (_req, res) => res.json({ enabled: currentTenant().features.google }));
 app.get('/api/output/:kind', requireAuth, requireRoles(admins), permits('report:export'), (req:AuthRequest, res) => {
   if (req.query.report === '1' && !req.authUser!.grants!.includes('report:view')) return res.sendStatus(403);
   const { kind } = req.params;
@@ -573,6 +554,8 @@ app.get('/api/master-bundle', requireAuth, async (req: AuthRequest, res) => {
       const rules = await tx.select().from(numberingRules).orderBy(numberingRules.id);
       const counters = limited ? [] : await tx.select().from(numberingCounters).orderBy(desc(numberingCounters.updatedAt));
       const [settings] = await tx.select().from(companySettings).limit(1);
+      if (currentTenant().slug === 'main' && settings?.companyName === 'PT Nusantara Teknologi Mandiri')
+        settings.companyName = 'Pinus Teknologi Dashboard';
       return {
         departments: depts, letterTypes: types,
         classifications: limited ? classifications.filter(c => visibleLevels.includes(c.confidentialityLevel)) : classifications,
@@ -1793,7 +1776,7 @@ app.get('/api/openapi.json', (_req, res) => {
   res.json({
     openapi: '3.0.3',
     info: {
-      title: 'Office Letter Management System API',
+      title: 'Office Letter System API',
       version: '1.0.0',
       description:
         'Dokumentasi REST API untuk Penomoran Surat Otomatis, Registrasi Surat Keluar/Masuk/Internal, Master Data, Laporan, dan Audit Trail (Zero-Approval Architecture).',
@@ -2044,6 +2027,7 @@ async function startServer() {
 
   validateEnv();
   validateMfaConfig();
+  validateOwnerOtp();
   if (!resetMailConfig()) {
     log.warn('Reset email tidak tersedia. Periksa APP_URL dan konfigurasi pengirim email default.');
   }

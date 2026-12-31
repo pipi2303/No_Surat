@@ -104,7 +104,7 @@ export function MasterDataView({
 
   // Company Identity State
   const [compName, setCompName] = useState(
-    companySettings?.companyName || 'PT Nusantara Teknologi Mandiri'
+    companySettings?.companyName || 'Pinus Teknologi Dashboard'
   );
   const [compCode, setCompCode] = useState(companySettings?.companyCode || 'NTM');
   const [compAddress, setCompAddress] = useState(companySettings?.address || '');

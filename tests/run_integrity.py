@@ -21,7 +21,7 @@ def run(work, container, password, scale=False, suite=None, check_suite=None, mi
     root = Path(__file__).resolve().parents[1]
     for name in ('src', 'tests'):
         shutil.copytree(root / name, work / name)
-    for name in ('firebase-applet-config.json', 'package.json', 'tsconfig.json'):
+    for name in ('package.json', 'tsconfig.json'):
         shutil.copy(root / name, work)
     (work / 'node_modules').symlink_to(root / 'node_modules', target_is_directory=True)
     source = (root / 'server.ts').read_text()
@@ -85,6 +85,10 @@ app.get('/qa-stats', (_req,res)=>{
         database = 'nosurat_reset_test' if suite == 'mail' else 'qa_' + suite
         subprocess.run(db + ['createdb', '-U', 'postgres', database], timeout=60, check=True)
         env['SQL_DB_NAME'] = database
+        if suite == 'otp':
+            env.update(INITIAL_ADMIN_EMAIL='pinus.admin888@gmail.com', OWNER_EMAIL_OTP='true',
+                       RESET_MAIL_PROVIDER='resend', RESET_EMAIL_FROM='test@example.org',
+                       RESEND_API_KEY='disposable', MFA_REQUIRE_ADMINS='true', MFA_ENCRYPTION_KEY=secrets.token_hex(32))
         if suite == 'mail':
             subprocess.run(node + ['tests/resetMail.integration.ts'], cwd=work, env=env, check=True, timeout=180)
             return
@@ -140,6 +144,8 @@ process.on('SIGTERM',()=>console.log('peak RSS MiB',Math.round(peak/1048576),'po
         if suite == 'browser':
             shutil.copytree(root / 'dist', work / 'dist')
     server_cmd = node + ['server.ts']
+    if suite == 'otp':
+        server_cmd = node + ['tests/otp.server.ts']
     if scale == 'stability':
         env['QA_STABILITY'] = 'disposable'
         server_cmd = node + ['--expose-gc', 'tests/stability.server.ts']

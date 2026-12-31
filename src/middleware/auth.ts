@@ -67,7 +67,7 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
 
     if (!token.startsWith('session_')) return res.status(401).json({ error: 'Silakan masuk kembali.' });
     const session = await activeSession(token);
-    if (!session || (session.provider === 'google' && !currentTenant().features.google))
+    if (!session || session.provider === 'google')
       return res.status(401).json({ error: 'Sesi berakhir. Silakan masuk kembali.' });
     const dbUser = session;
     if (

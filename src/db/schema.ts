@@ -44,7 +44,7 @@ export const customRoles = pgTable('custom_roles', {
   revision: integer('revision').notNull().default(1),
 });
 
-// 1. Users table (uses Firebase Auth UID or Demo Account UID as unique identifier)
+// 1. Users table (uses a unique account UID)
 export const users = pgTable('users', {
   tenantId: tenantColumn(),
   id: serial('id').primaryKey(),

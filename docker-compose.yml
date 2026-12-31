@@ -78,6 +78,7 @@ services:
       - "127.0.0.1:${APP_PORT:-8080}:3000"
     environment:
       NODE_ENV: production
+      OWNER_EMAIL_OTP: ${OWNER_EMAIL_OTP:-false}
       PLATFORM_OWNER_UID: ${PLATFORM_OWNER_UID:-}
       PORT: 3000
       SQL_HOST: postgres

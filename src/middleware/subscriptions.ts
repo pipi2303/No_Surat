@@ -71,15 +71,6 @@ async function settings(req: AuthRequest, res: import('express').Response, next:
           if (data.disabled.some(k => !grants[k])) throw new PlanError('Fitur tidak termasuk dalam paket.');
           policy = { ...before, disabled: [...before.disabled.filter(k => !grants[k]), ...data.disabled] };
         }
-        if (evaluate(before).enabled.google && !evaluate(policy).enabled.google) {
-          await tx.execute(sql`SET LOCAL ROLE nosurat_runtime`);
-          await tx.execute(sql`SELECT set_config('nosurat.tenant_id',${String(id)},true)`);
-          const admins = await tx.execute(sql`SELECT 1 FROM users WHERE tenant_id=${id} AND is_active
-            AND NOT is_demo AND role_code='SUPER_ADMIN' AND password_hash<>'' LIMIT 1`);
-          await tx.execute(sql`DELETE FROM login_sessions WHERE tenant_id=${id} AND provider='google'`);
-          await tx.execute(sql`RESET ROLE`);
-          if (!admins.rows.length) throw new PlanError('Siapkan Super Admin dengan kata sandi sebelum menonaktifkan Google.', 409);
-        }
         version++;
         await tx.execute(sql`INSERT INTO tenant_features(tenant_id,policy,revision)
           VALUES (${id},${JSON.stringify(policy)}::jsonb,${version})

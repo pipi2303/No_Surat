@@ -69,8 +69,6 @@ export function SubscriptionView({ onSaved, initialSlug = '' }: { initialSlug?: 
     const { plan, addons, blocked, limits, disabled } = draft;
     const payload = operator ? { plan, addons, blocked, limits, term: draft.term ?? null }
       : { disabled: disabled.filter(k => evaluate(draft).grants[k]) };
-    if (evaluate(saved.policy).enabled.google && !evaluate(draft).enabled.google &&
-        !window.confirm('Pengguna Google harus masuk kembali dengan kata sandi. Lanjutkan?')) return;
     setSaving(true);
     setError('');
     try {

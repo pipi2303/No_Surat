@@ -1,4 +1,4 @@
-"""Single-host operations for the No Surat Compose stack."""
+"""Single-host operations for the Office Letter System Compose stack."""
 import argparse
 import calendar
 from datetime import datetime, timezone
@@ -197,7 +197,7 @@ def read_samples(log, field, now):
 def report(log):
     samples = recent_samples(log, 'api')
     now = time.time()
-    print('No Surat — laporan operasional 24 jam')
+    print('Office Letter System — laporan operasional 24 jam')
     if os.getenv('REACHABILITY_LOG'):
         remote = recent_samples(Path(os.environ['REACHABILITY_LOG']), 'reachable')
         status = 'tidak diketahui'

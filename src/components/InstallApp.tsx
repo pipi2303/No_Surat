@@ -39,7 +39,8 @@ if (import.meta.env.PROD && window.isSecureContext && 'serviceWorker' in navigat
     .catch(error => console.warn('Pendaftaran PWA gagal', error));
 }
 
-export function InstallApp({ appName = 'No Surat' }: { appName?: string }) {
+export function InstallApp() {
+  const appName = 'Office Letter System';
   const [install, setInstall] = useState(pending);
   const [guide, setGuide] = useState(false);
   const [installed, setInstalled] = useState(standalone.matches);

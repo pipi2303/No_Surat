@@ -155,7 +155,7 @@ export async function ensureSeeded(company?: { name: string; code: string; email
       companyName: company.name, companyCode: company.code, email: company.email,
       address: '', phone: '', website: '',
     } : {
-      companyName: 'PT Nusantara Teknologi Mandiri',
+      companyName: 'Pinus Teknologi Dashboard',
       companyCode: 'NTM',
       logoUrl: '',
       address: 'Gedung Menara Korporat Lt. 18, Jl. Jend. Sudirman Kav. 52-53, Jakarta Selatan 12190',
@@ -572,7 +572,7 @@ export async function ensureSeeded(company?: { name: string; code: string; email
         registrationDate: `${seedYear}-09-25`,
         subject: 'Penawaran Pembaruan Lisensi Cloud Infrastructure & Security Enterprise',
         sender: 'PT Mitra Solusi Prima',
-        recipient: 'Kepala Departemen IT PT Nusantara Teknologi Mandiri',
+        recipient: 'Kepala Departemen IT Pinus Teknologi Dashboard',
         destination: 'Departemen IT',
         summary: `Surat penawaran perpanjangan lisensi server dan layanan pemantauan keamanan tahun anggaran ${seedYear}/${seedYear + 1}.`,
         adminNotes: 'Diterima oleh resepsionis GA dan diteruskan ke Departemen IT.',
@@ -590,7 +590,7 @@ export async function ensureSeeded(company?: { name: string; code: string; email
         registrationDate: `${seedYear}-10-13`,
         subject: 'Pemberitahuan Sosialisasi Regulasi Perpajakan Korporasi Elektronik',
         sender: 'Kantor Pelayanan Pajak Madya Jakarta Selatan',
-        recipient: 'Direktur Keuangan PT Nusantara Teknologi Mandiri',
+        recipient: 'Direktur Keuangan Pinus Teknologi Dashboard',
         destination: 'Departemen Finance & Accounting',
         summary: 'Undangan dan panduan pembaruan sistem pelaporan e-Faktur korporasi.',
         adminNotes: 'Dokumen fisik tersimpan pada lemari arsip pajak B-02.',
@@ -733,14 +733,6 @@ export async function recordAuditLog(params: {
     reason: params.reason ? auditText(params.reason) : null,
     metadataJson: auditJson('META', params.metadata),
   });
-}
-
-// Verified Google accounts must already be members of this company.
-export async function googleMember(uid: string, email: string) {
-  const [member] = await db.select().from(users)
-    .where(eq(users.email, email.trim().toLowerCase()));
-  if (!member || member.isDemo || !member.isActive) return;
-  if (member.uid === uid || member.uid.startsWith('user-') || member.uid.startsWith('admin-init-')) return member;
 }
 
 export async function getUserByUid(uid: string) {

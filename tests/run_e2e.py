@@ -13,6 +13,7 @@ SUITES = {
     'access': ['production', 'customRoles', 'roles'],
     'tenants': ['tenancy', 'subscriptions', 'platform'],
     'security': ['security'],
+    'otp': ['ownerOtp'],
     'mail': [],
     'integrity': [],
 }

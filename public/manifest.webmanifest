@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "No Surat",
-  "short_name": "No Surat",
+  "name": "Office Letter System",
+  "short_name": "Office Letter System",
   "description": "Penomoran, registrasi, dan arsip surat kantor.",
   "lang": "id",
   "start_url": "/",

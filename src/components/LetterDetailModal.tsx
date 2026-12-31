@@ -376,7 +376,7 @@ export function LetterDetailModal({
               <div className="border-b border-slate-200 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                   <div className="text-sm font-bold text-slate-900">
-                    {companySettings?.companyName || 'PT Nusantara Teknologi Mandiri'}
+                    {companySettings?.companyName || 'Pinus Teknologi Dashboard'}
                   </div>
                   <div className="text-xs text-slate-500">{companySettings?.address}</div>
                 </div>

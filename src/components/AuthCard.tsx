@@ -26,7 +26,7 @@ const modes = {
         <br /> your password?
       </>
     ),
-    description: 'Use your registered email to regain access to SuratKu.',
+    description: 'Use your registered email to regain access to Office Letter System.',
   },
   demo: {
     label: 'Demo',
@@ -34,7 +34,7 @@ const modes = {
     title: (
       <>
         Jelajahi
-        <br /> SuratKu.
+        <br /> Office Letter System.
       </>
     ),
     description: 'Pilih peran untuk mencoba alur kerja di perusahaan demo.',
@@ -105,14 +105,14 @@ export function AuthCard({ mode, onChange, busy, demo, children }: Props) {
         <aside className="auth-hero">
           <div className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
             <AppLogo className="size-12 sm:size-16" />
-            SuratKu
+            Office Letter System
           </div>
           <div className="auth-copy">
             <h1>{modes[mode].title}</h1>
             <p>{modes[mode].description}</p>
           </div>
           <div className="relative text-blue-100">
-            <InstallApp appName="SuratKu" />
+            <InstallApp />
           </div>
         </aside>
         <section role="tabpanel" aria-labelledby={'auth-' + mode} id="auth-content" className="auth-form">

@@ -25,6 +25,15 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(inspect_config(self.config, self.root), [])
         self.assertEqual(len(inspect_config(self.config, self.root, True)), 1)
 
+    @patch.object(Path, 'is_mount', return_value=True)
+    def test_owner_email_otp_requires_uid_and_explicit_mode(self, _):
+        self.env.update(OWNER_EMAIL_OTP='true')
+        self.assertEqual(len(inspect_config(self.config, self.root)), 1)
+        self.env.update(PLATFORM_OWNER_UID='owner')
+        self.assertEqual(inspect_config(self.config, self.root), [])
+        self.env.update(OWNER_EMAIL_OTP='yes')
+        self.assertEqual(len(inspect_config(self.config, self.root)), 1)
+
     def test_missing_mount(self):
         self.assertEqual(len(inspect_config(self.config, self.root)), 1)
 

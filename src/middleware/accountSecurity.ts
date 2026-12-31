@@ -1,3 +1,4 @@
+import { emailFactor, usesEmailOtp } from '../lib/emailOtp.ts';
 import { newPassword as passwordPolicy } from '../lib/passwordPolicy.ts';
 import { Router } from 'express';
 import { eq, sql } from 'drizzle-orm';
@@ -26,9 +27,10 @@ accountSecurity.get('/', async (req: AuthRequest, res, next) => {
     );
     res.json({
       sessions,
-      enabled: !!factor,
+      enabled: usesEmailOtp(user) || !!factor,
+      emailOtp: usesEmailOtp(user),
       remaining: factor?.remaining ?? 0,
-      available: !!process.env.MFA_ENCRYPTION_KEY && !user.isDemo,
+      available: usesEmailOtp(user) || (!!process.env.MFA_ENCRYPTION_KEY && !user.isDemo),
       mandatory: mandatory(user),
     });
   } catch (error) {
@@ -98,6 +100,7 @@ accountSecurity.post('/change', async (req: AuthRequest, res) => {
         ).rowCount
       )
         return bad('Sesi berakhir.', 401);
+      if (usesEmailOtp(user) && action !== 'password') return bad('Verifikasi email wajib untuk akun ini.', 403);
       if (action === 'setup') {
         if (!process.env.MFA_ENCRYPTION_KEY) return bad('MFA belum tersedia.');
         return { setup: setup(user) };
@@ -105,9 +108,11 @@ accountSecurity.post('/change', async (req: AuthRequest, res) => {
       if (action === 'disable' && mandatory(user)) return bad('MFA wajib untuk akun ini.', 403);
       if (action === 'password' && (!newPassword || newPassword === password))
         return bad('Gunakan kata sandi baru yang berbeda.');
-      const factor = await checkFactor(tx, user, code);
+      const factor = usesEmailOtp(user) ? await emailFactor(user, 'password', code) : await checkFactor(tx, user, code);
+      if (factor === 'email') return { emailOtp: true };
+      if (factor === 'unavailable') return bad('Verifikasi tidak tersedia. Hubungi pengelola server.', 503);
       if (factor === 'blocked') return bad('Tunggu 5 menit sebelum mencoba lagi.', 429);
-      if (factor !== 'off' && factor !== 'totp' && factor !== 'recovery')
+      if (factor !== 'off' && factor !== 'totp' && factor !== 'recovery' && factor !== 'verified')
         return bad('Kode verifikasi salah, telah dipakai, atau kedaluwarsa.', 403);
       if (factor === 'off' && action !== 'enable' && action !== 'password') return bad('MFA belum aktif.');
       let codes: string[] | undefined;
