@@ -6,6 +6,9 @@ COPY . .
 RUN npm run build && npm prune --omit=dev --offline --ignore-scripts --no-audit --no-fund
 
 FROM node:24-alpine AS runner
+# Production starts node directly. Package managers stay in the build stage.
+RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm /opt/yarn-* \
+    /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=builder /app/package*.json ./

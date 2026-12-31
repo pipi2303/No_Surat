@@ -10,6 +10,13 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "check:images": "python3 -B ops/audit_release.py",
+    "check:deploy": "npm run check:release && python3 -B ops/preflight.py --audit-images",
+    "check:release": "python3 -B ops/release_check.py",
+    "test:recovery": "python3 -B tests/run_recovery.py",
+    "test:stability": "python3 -B tests/run_integrity.py --stability",
+    "test:capacity": "python3 -B tests/run_integrity.py --capacity",
+    "test:e2e": "python3 -B tests/run_e2e.py",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

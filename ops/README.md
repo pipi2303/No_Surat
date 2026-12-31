@@ -2,6 +2,8 @@
 
 `recovery.py` memakai Python 3.9+ dan alat PostgreSQL dengan versi mayor yang sama dengan server. Cakupannya database PostgreSQL dan lampiran lokal. Cadangan memuat informasi rahasia dan hash kata sandi. Gunakan lokasi terenkripsi dengan akses terbatas, di luar repositori. Jangan pulihkan arsip dari sumber yang tidak tepercaya.
 
+Untuk produksi gunakan [backup terenkripsi](backup-security.md). Perintah recovery.py di bawah menghasilkan data sementara yang belum dienkripsi.
+
 ## Membuat cadangan lokal
 
 Hentikan penulisan selama pencadangan, termasuk oleh aplikasi lain. PostgreSQL harus tetap berjalan. Atur PGHOST, PGPORT, PGDATABASE dan PGUSER, lalu gunakan autentikasi PostgreSQL yang sudah dikonfigurasi. Direktori tujuan harus baru. Gunakan direktori lampiran yang benar, termasuk bila berasal dari volume Docker.
@@ -55,3 +57,7 @@ docker stop surat-reset-test
 ```
 
 Pesan `Password reset delivery failed resend` berasal dari simulasi penolakan oleh penyedia. Pastikan uji berakhir dengan `Password recovery integration checks passed`.
+
+- [Pengujian E2E lokal](testing.md)
+
+- [Checklist keputusan rilis dan hasil audit lokal](release.md)

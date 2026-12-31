@@ -240,7 +240,7 @@ export function LettersListView({
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={search}
+              aria-label="Cari di arsip surat" value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') applySearch();
@@ -252,7 +252,7 @@ export function LettersListView({
 
           <div className="md:col-span-2">
             <select
-              value={departmentId}
+              aria-label="Departemen" value={departmentId}
               onChange={(e) => {
                 setDepartmentId(e.target.value);
                 setPage(1);
@@ -270,7 +270,7 @@ export function LettersListView({
 
           <div className="md:col-span-2">
             <select
-              value={letterTypeId}
+              aria-label="Jenis surat" value={letterTypeId}
               onChange={(e) => {
                 setLetterTypeId(e.target.value);
                 setPage(1);
@@ -312,7 +312,7 @@ export function LettersListView({
             <div>
               <label className="block text-[11px] font-medium text-slate-500 mb-1">Kategori</label>
               <select
-                value={category}
+                aria-label="Kategori" value={category}
                 onChange={(e) => {
                   setCategory(e.target.value);
                   setPage(1);
@@ -332,7 +332,7 @@ export function LettersListView({
               Status Administratif
             </label>
             <select
-              value={status}
+              aria-label="Status administratif" value={status}
               onChange={(e) => {
                 setStatus(e.target.value);
                 setPage(1);
@@ -351,7 +351,7 @@ export function LettersListView({
               Klasifikasi Surat
             </label>
             <select
-              value={classificationId}
+              aria-label="Klasifikasi surat" value={classificationId}
               onChange={(e) => {
                 setClassificationId(e.target.value);
                 setPage(1);
@@ -370,7 +370,7 @@ export function LettersListView({
           <div>
             <label className="block text-[11px] font-medium text-slate-500 mb-1">Tahun Surat</label>
             <select
-              value={year}
+              aria-label="Tahun surat" value={year}
               onChange={(e) => {
                 setYear(e.target.value);
                 setPage(1);
@@ -399,7 +399,7 @@ export function LettersListView({
             </label>
             <input
               type="date"
-              value={dateFrom}
+              aria-label="Dari tanggal surat" value={dateFrom}
               onChange={(e) => {
                 setDateFrom(e.target.value);
                 setPage(1);
@@ -414,7 +414,7 @@ export function LettersListView({
             </label>
             <input
               type="date"
-              value={dateTo}
+              aria-label="Sampai tanggal surat" value={dateTo}
               onChange={(e) => {
                 setDateTo(e.target.value);
                 setPage(1);
@@ -434,7 +434,7 @@ export function LettersListView({
       {/* High-Density Data Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table aria-label="Arsip surat" className="archive-table w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                 <th aria-sort={sortField === 'officialNumber' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'} className="py-3 px-4">
@@ -526,7 +526,7 @@ export function LettersListView({
               ) : (
                 items.map((letter) => (
                   <tr
-                    key={letter.id}
+                    key={letter.id} data-archive-row
                     onClick={() => onSelectLetter(letter.id)}
                     className="hover:bg-slate-50 transition-colors cursor-pointer"
                   >
@@ -626,6 +626,7 @@ export function LettersListView({
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <button
                         type="button"
+                        aria-label={`Detail surat ${letter.officialNumber || letter.letterCode}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectLetter(letter.id);
@@ -645,7 +646,7 @@ export function LettersListView({
 
         {/* Pagination Footer */}
         <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs text-slate-600">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span>
               Menampilkan <span className="font-mono font-semibold text-slate-900">{items.length}</span> dari{' '}
               <span className="font-mono font-semibold text-slate-900">{total}</span> surat
@@ -654,7 +655,7 @@ export function LettersListView({
             <div className="flex items-center gap-1.5">
               <span>Baris per halaman:</span>
               <select
-                value={limit}
+                aria-label="Baris per halaman" value={limit}
                 onChange={(e) => {
                   setLimit(Number(e.target.value));
                   setPage(1);

@@ -40,12 +40,14 @@ export function AuditAndSystemView({
   const [auditPage, setAuditPage] = useState(1);
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditError, setAuditError] = useState('');
-  const [auditQuery, setAuditQuery] = useState({ search: '' });
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [auditQuery, setAuditQuery] = useState({ search: '', from: '', to: '' });
   const auditLimit = 50;
   const auditPages = Math.max(1, Math.ceil(auditTotal / auditLimit));
   const applyAuditSearch = () => {
     setAuditPage(1);
-    setAuditQuery({ search: auditSearch.trim() });
+    setAuditQuery({ search: auditSearch.trim(), from, to });
   };
   const [selectedLog, setSelectedLog] = useState<AuditLogItem | null>(null);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -104,7 +106,14 @@ export function AuditAndSystemView({
     const params = new URLSearchParams({
       page: String(auditPage), limit: String(auditLimit),
       search: auditQuery.search, action: auditAction,
+      ...(auditQuery.from && {from:auditQuery.from}), ...(auditQuery.to && {to:auditQuery.to}),
     });
+    if (auditQuery.from && auditQuery.to && auditQuery.from > auditQuery.to) {
+      setLoadingAudit(false);
+      setAuditTotal(0);
+      setAuditError('Tanggal awal tidak boleh melewati tanggal akhir.');
+      return;
+    }
     apiRequest<{ items: AuditLogItem[]; total: number }>(
       `/api/audit-logs?${params}`, { signal }
     ).then(res => {
@@ -219,7 +228,7 @@ export function AuditAndSystemView({
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              Jejak Audit Sistem (Immutable Audit Trail)
+              Jejak Audit Sistem
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {userRole === 'AUDITOR'
@@ -228,12 +237,12 @@ export function AuditAndSystemView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-end gap-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                value={auditSearch}
+                aria-label="Cari aktivitas" value={auditSearch}
                 onChange={(e) => setAuditSearch(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && applyAuditSearch()}
                 placeholder={userRole === 'AUDITOR' ? 'Cari pengguna atau ID' : 'Cari pengguna, nomor, aktivitas...'}
@@ -242,9 +251,9 @@ export function AuditAndSystemView({
             </div>
 
             <select
-              value={auditAction}
+              aria-label="Jenis aktivitas" value={auditAction}
               onChange={(e) => { setAuditAction(e.target.value); applyAuditSearch(); }}
-              className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
+              className="min-w-0 max-w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
             >
               <option value="ALL">Semua Jenis Aktivitas</option>
               <option value="REGISTER_LETTER">REGISTER_LETTER (Penerbitan Nomor)</option>
@@ -255,22 +264,44 @@ export function AuditAndSystemView({
               <option value="UPDATE_NUMBERING_RULE">UPDATE_NUMBERING_RULE (Aturan Nomor)</option>
               <option value="UPDATE_MASTER_DATA">UPDATE_MASTER_DATA (Master Data)</option>
               <option value="UPDATE_USER_ROLE">UPDATE_USER_ROLE (Hak Akses)</option>
-              <option value="LOGIN">LOGIN</option>
+              <option value="LOGIN">Login berhasil</option>
+              <option value="LOGIN_FAILED">Login gagal</option>
+              <option value="LOGOUT">Logout</option>
+              <option value="MFA_ENABLE">Aktivasi MFA</option>
+              <option value="MFA_DISABLE">Penonaktifan MFA</option>
+              <option value="MFA_REPLACE">Penggantian MFA</option>
+              <option value="MFA_CODES">Pembaruan kode pemulihan</option>
+              <option value="MFA_FAILED">Verifikasi MFA gagal</option>
+              <option value="PASSWORD_RESET">Reset kata sandi</option>
+              <option value="CHANGE_PASSWORD">Ganti kata sandi</option>
+              <option value="REVOKE_SESSION">Pencabutan sesi</option>
+              <option value="UPDATE_SUBSCRIPTION">Perubahan paket</option>
+              <option value="CREATE_ROLE">Pembuatan peran</option>
+              <option value="UPDATE_ROLE">Perubahan peran</option>
+              <option value="DELETE_ROLE">Penghapusan peran</option>
             </select>
 
+            <label className="text-xs">Dari (WIB)
+              <input type="date" className="block rounded-lg border border-slate-300 p-2" value={from}
+                max={to || undefined} onChange={e=>setFrom(e.target.value)}/>
+            </label>
+            <label className="text-xs">Sampai (WIB)
+              <input type="date" className="block rounded-lg border border-slate-300 p-2" value={to}
+                min={from || undefined} onChange={e=>setTo(e.target.value)}/>
+            </label>
             <button
               type="button"
               aria-label="Terapkan pencarian audit"
               onClick={applyAuditSearch}
-              className="p-1.5 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 cursor-pointer"
+              className="flex items-center gap-2 p-2 text-xs border border-slate-300 rounded-lg bg-white hover:bg-slate-50 cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${loadingAudit ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loadingAudit ? 'animate-spin' : ''}`} /> Terapkan
             </button>
           </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
@@ -303,7 +334,7 @@ export function AuditAndSystemView({
                       </div>
                     </td>
                     <td className="py-3 px-4 text-slate-800">
-                      <div>{log.description}</div>
+                      <button type="button" className="text-left hover:underline" aria-label={`Detail audit ${log.id}`}>{log.description}</button>
                       {log.reason && (
                         <div className="text-[11px] text-red-600 font-medium mt-0.5">
                           Alasan Pembatalan: {log.reason}
@@ -359,6 +390,10 @@ export function AuditAndSystemView({
                   </div>
                 )}
 
+                {selectedLog.metadataJson && <div>
+                  <h4 className="font-semibold">Konteks aktivitas</h4>
+                  <pre className="mt-1 max-h-44 overflow-auto rounded-lg bg-slate-100 p-2 text-[11px]">{JSON.stringify(JSON.parse(selectedLog.metadataJson), null, 2)}</pre>
+                </div>}
                 {selectedLog.beforeValueJson && (
                   <div>
                     <div className="text-[11px] font-bold text-slate-600 mb-1">
@@ -551,7 +586,7 @@ export function AuditAndSystemView({
               isSuperAdmin ? 'lg:col-span-8' : 'lg:col-span-12'
             } space-y-6`}
           >
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
@@ -611,7 +646,7 @@ export function AuditAndSystemView({
             </div>
 
             {/* Matrix Izin RBAC */}
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto">
               <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
                 <h4 className="text-xs font-bold text-slate-900">
                   Batas Izin Peran Bawaan
@@ -681,7 +716,7 @@ export function AuditAndSystemView({
 
       {/* Automated Integration Test Results */}
       {testReport && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto">
           <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-600" />

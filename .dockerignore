@@ -15,3 +15,8 @@
 **/*.key
 **/*.dump
 **/*.log
+**/*.p12
+**/*.pfx
+**/*.gpg
+**/*.kbx
+**/production.env

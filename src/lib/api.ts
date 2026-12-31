@@ -1,3 +1,4 @@
+import { guardedRequest } from './requestGuard.ts';
 // In-memory token store (never stored in localStorage per security guidelines)
 export const tenantSlug = () => sessionStorage.getItem('surat.tenant') || 'main';
 export function selectTenant(value: string) {
@@ -43,6 +44,15 @@ export function getAuthToken(): string | null {
 }
 
 export async function apiRequest<T = any>(url: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  const write = !['GET','HEAD'].includes(method) && url !== '/api/numbering/preview';
+  const key = write ? JSON.stringify([tenantSlug(), getAuthToken(), method, url]) : null;
+  const timeout = options.body instanceof FormData ? 120000 : write ? 45000 : 30000;
+  return guardedRequest(key, options, timeout, init => send<T>(url, init));
+}
+
+async function send<T>(url: string, options: RequestInit): Promise<T> {
+  const requestedSession = getAuthToken();
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
   };
@@ -65,7 +75,6 @@ export async function apiRequest<T = any>(url: string, options: RequestInit = {}
   if (!navigator.onLine && options.method && options.method !== 'GET') {
     throw new Error('Anda offline. Tunggu hingga terhubung kembali, lalu coba lagi.');
   }
-  const requestedSession = getAuthToken();
   let response: Response;
   try {
     response = await fetch(url, { ...options, headers });
@@ -105,5 +114,12 @@ export async function apiRequest<T = any>(url: string, options: RequestInit = {}
   ) {
     resetIdleTimer(requestedSession);
   }
-  return response.json();
+  try {
+    return await response.json();
+  } catch (err) {
+    if (options.signal?.aborted) throw err;
+    throw new Error(options.method && options.method !== 'GET'
+      ? 'Respons tidak lengkap. Periksa hasil tindakan sebelum mencoba lagi.'
+      : 'Respons tidak lengkap. Periksa koneksi dan coba lagi.');
+  }
 }

@@ -1,3 +1,4 @@
+import { databaseFailure } from '../db/writeQueue.ts';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { customRoles } from '../db/schema.ts';
@@ -6,7 +7,6 @@ import { currentTenant } from '../db/tenancy.ts';
 import { mandatory } from '../lib/mfa.ts';
 import { activeSession } from '../lib/sessions.ts';
 import { Request, Response, NextFunction } from 'express';
-import { getUserByUid } from '../db/repository.ts';
 
 export interface AuthenticatedUser {
   customRoleId?: string | null;
@@ -69,9 +69,8 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     const session = await activeSession(token);
     if (!session || (session.provider === 'google' && !currentTenant().features.google))
       return res.status(401).json({ error: 'Sesi berakhir. Silakan masuk kembali.' });
-    const dbUser = await getUserByUid(session.uid);
+    const dbUser = session;
     if (
-      !dbUser ||
       !knownRole(dbUser.roleCode) ||
       !dbUser.isActive ||
       (IS_PRODUCTION && dbUser.isDemo) ||
@@ -93,6 +92,9 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
     await applyRole(req.authUser, dbUser.customRoleId);
     return next();
   } catch (error) {
+    if (databaseFailure(error)) {
+      return res.status(503).json({ error: 'Layanan sementara sibuk. Periksa status terakhir sebelum mencoba kembali.' });
+    }
     console.error('Error verifying token:', error instanceof Error ? error.name : 'unknown');
     return res.status(401).json({ error: 'Sesi tidak valid atau telah berakhir. Silakan login kembali.' });
   }

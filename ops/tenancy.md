@@ -45,11 +45,19 @@ WHERE t.slug='main' AND u.role_code='SUPER_ADMIN' AND u.is_active
 
 Setel variabel server `PLATFORM_OWNER_UID` ke UID akun pilihan di semua instance, lalu mulai ulang proses aplikasi. Untuk Compose, buat ulang layanan aplikasi agar variabel baru terbaca. Operator harus masuk dengan kata sandi di main. Super Admin lain hanya dapat mengubah preferensi lokal. Operator melihat daftar kode perusahaan, pengaturan dan jumlah pemakaian. Halaman ini tidak memberikan akses ke isi arsip perusahaan lain. Hapus variabel dan mulai ulang untuk mencabut penunjukan.
 
+### Masa berlaku perusahaan
+
+Platform Owner dapat memilih masa uji coba, langganan berjangka atau akses tanpa batas waktu saat membuat perusahaan dan melalui **Kelola Perusahaan → Atur paket**. Tentukan hari terakhir akses dalam WIB. Uji coba memakai fitur dan kuota paket yang dipilih. Nama Basic di tampilan tetap memakai kode Starter di API. Konfigurasi disimpan dalam JSON kebijakan yang sudah ada tanpa migrasi skema. Tenant lama tanpa pengaturan masa berlaku tetap memiliki akses tanpa batas waktu.
+
+Permintaan API tenant setelah pukul 00.00 WIB pada hari berikutnya ditolak, termasuk login dan aktivasi undangan. Data yang sudah dimuat di perangkat dapat tetap terlihat hingga halaman dimuat ulang. Perusahaan utama main selalu tersedia bagi operator. Periksa filter **Berakhir dalam ≤ 7 hari** untuk menindaklanjuti perpanjangan. Peringatan muncul di aplikasi. Pembayaran, pengiriman email pengingat dan perpanjangan otomatis tidak dijalankan.
+
+Untuk mengaktifkan kembali akses setelah masa berakhir, pilih **Perpanjang paket**, masukkan tanggal baru atau pilih tanpa batas waktu, kemudian simpan. Sesi, tautan reset dan undangan yang lama dicabut. Pengguna harus masuk kembali. Kirim ulang undangan yang diperlukan. Arsip, kuota terpakai dan riwayat tetap tersimpan. Penangguhan manual tetap terpisah dan harus dibuka terlebih dahulu jika perusahaan juga ditangguhkan.
+
 ### Pengaturan dan kuota
 
 | Paket | Pengguna aktif | Departemen aktif | Registrasi per bulan | Penyimpanan |
 | --- | ---: | ---: | ---: | ---: |
-| Starter | 5 | 10 | 100 | 1.024 MiB |
+| Basic (Starter) | 5 | 10 | 100 | 1.024 MiB |
 | Professional | 25 | 25 | 1.000 | 10.240 MiB |
 | Enterprise | Tanpa batas | Tanpa batas | Tanpa batas | Tanpa batas |
 

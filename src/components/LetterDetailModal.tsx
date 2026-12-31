@@ -1,3 +1,4 @@
+import { useOverlay } from '../lib/useOverlay.ts';
 import { useGrants } from '../lib/featureContext.ts';
 import { admins, editors } from '../lib/roleAccess.ts';
 import { useFeatures } from '../lib/featureContext.ts';
@@ -143,6 +144,8 @@ export function LetterDetailModal({
     setCancelReason('');
     if (close) onClose();
   };
+
+  const dialogRef = useOverlay<HTMLDivElement>(true, () => leaveAction(mode === 'view'));
 
   const beginEdit = () => {
     if (!letter || !canStartAction) return;
@@ -326,10 +329,10 @@ export function LetterDetailModal({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Detail surat" className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+    <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Detail surat" className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto">
+      <div className="bg-white border border-slate-200 sm:rounded-xl max-w-4xl w-full h-dvh sm:h-auto sm:max-h-[92dvh] flex flex-col overflow-hidden shadow-xl">
         {/* Modal Top Bar */}
-        <div className="px-4 sm:px-6 py-4 border-b border-slate-200 flex flex-wrap gap-2 items-center justify-between bg-slate-50 no-print">
+        <div className="shrink-0 px-3 sm:px-6 py-3 border-b border-slate-200 flex flex-wrap gap-2 items-center justify-between bg-slate-50 no-print">
           <div>
             <div className="text-xs font-mono text-slate-500">
               DETAIL & ARSIP REGISTRASI SURAT · ID #{letter?.letterCode || letterId}
@@ -339,11 +342,11 @@ export function LetterDetailModal({
             </h3>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-2">
             {enabled.print && <button
               type="button"
               onClick={() => authorizeOutput('print', () => window.print())}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Cetak Bukti</span>
@@ -351,14 +354,14 @@ export function LetterDetailModal({
             {enabled.json && <button
               type="button"
               onClick={() => authorizeOutput('json', handleExportSingleJson)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Ekspor JSON</span>
             </button>}
             <button
               type="button"
-              aria-label="Tutup detail surat"
+              data-dismiss aria-label="Tutup detail surat"
               disabled={actionLoading}
               onClick={() => leaveAction(true)}
               className="p-1.5 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-200/60 cursor-pointer"
@@ -529,7 +532,7 @@ export function LetterDetailModal({
                       type="button"
                       disabled={actionLoading}
                       onClick={() => leaveAction()}
-                      className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                      className="px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
                     >
                       Urungkan
                     </button>
@@ -638,7 +641,7 @@ export function LetterDetailModal({
                         type="button"
                         disabled={actionLoading}
                         onClick={() => leaveAction()}
-                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                        className="px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
                       >
                         Batal
                       </button>

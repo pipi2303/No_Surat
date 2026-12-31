@@ -23,10 +23,20 @@ export async function issueSession(
 }
 
 export async function activeSession(token: string) {
-  const { rows } = await db.execute<{ uid: string; provider: string; verified: boolean }>(sql`
-    UPDATE login_sessions SET last_seen=now() WHERE token_hash=${digest(token)}
-    AND expires_at>now() AND last_seen>now()-interval '30 minutes'
-    RETURNING uid,provider,verified`);
+  // One tenant-scoped statement refreshes the session and reads current access.
+  const { rows } = await db.execute<{
+    uid: string; provider: string; verified: boolean; id: number; name: string; email: string;
+    roleCode: string; departmentId: number | null; isActive: boolean; isDemo: boolean;
+    customRoleId: string | null;
+  }>(sql`
+    UPDATE login_sessions AS s SET last_seen=now()
+    FROM users AS u
+    WHERE s.token_hash=${digest(token)} AND s.expires_at>now()
+      AND s.last_seen>now()-interval '30 minutes'
+      AND u.tenant_id=s.tenant_id AND u.uid=s.uid
+    RETURNING s.uid,s.provider,s.verified,u.id,u.name,u.email,u.role_code AS "roleCode",
+      u.department_id AS "departmentId",u.is_active AS "isActive",u.is_demo AS "isDemo",
+      u.custom_role_id AS "customRoleId"`);
   return rows[0];
 }
 

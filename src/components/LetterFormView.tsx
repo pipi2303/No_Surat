@@ -66,10 +66,10 @@ export function LetterFormView({
   );
 
   const [departmentId, setDepartmentId] = useState<number>(
-    userDepartmentId || activeDepts[0]?.id || 1
+    activeDepts.find(d => d.id === userDepartmentId)?.id ?? activeDepts[0]?.id ?? 0
   );
-  const [letterTypeId, setLetterTypeId] = useState<number>(availableTypes[0]?.id || 1);
-  const [classificationId, setClassificationId] = useState<number>(activeClass[0]?.id || 1);
+  const [letterTypeId, setLetterTypeId] = useState<number>(availableTypes[0]?.id ?? 0);
+  const [classificationId, setClassificationId] = useState<number>(activeClass[0]?.id ?? 0);
   const [numberingRuleId, setNumberingRuleId] = useState<number | undefined>(undefined);
 
   const todayStr = officeDate();
@@ -101,15 +101,17 @@ export function LetterFormView({
 
   const availableRules = applicableRules(numberingRules, category, letterDate);
 
-  // Sync valid letterTypeId when category changes
-  useEffect(() => {
-    const validForCat = letterTypes.filter(
-      (t) => t.isActive && t.allowedCategories.split(',').includes(category)
-    );
-    if (validForCat.length > 0 && !validForCat.some((t) => t.id === letterTypeId)) {
-      setLetterTypeId(validForCat[0].id);
-    }
+  const masterError = !activeDepts.some(d => d.id === departmentId)
+    ? 'Departemen aktif tidak tersedia. Hubungi admin perusahaan.'
+    : !availableTypes.some(t => t.id === letterTypeId)
+      ? 'Jenis surat aktif tidak tersedia untuk kategori ini. Pilih kategori lain atau hubungi admin perusahaan.'
+      : !activeClass.some(c => c.id === classificationId)
+        ? 'Klasifikasi aktif tidak tersedia. Hubungi admin perusahaan.'
+        : '';
 
+  useEffect(() => {
+    const valid = letterTypes.filter(t => t.isActive && t.allowedCategories.split(',').includes(category));
+    setLetterTypeId(id => valid.some(t => t.id === id) ? id : valid[0]?.id ?? 0);
   }, [category, letterTypes]);
 
   useEffect(() => {
@@ -124,7 +126,7 @@ export function LetterFormView({
       setPreview(null);
       setPreviewError('');
       setPreviewLoading(false);
-      if (!departmentId || !letterTypeId || !classificationId || !letterDate) return;
+      if (masterError || !letterDate) return;
       setPreviewLoading(true);
       try {
         const res = await apiRequest<PreviewResponse>('/api/numbering/preview', {
@@ -149,11 +151,16 @@ export function LetterFormView({
     return () => {
       active = false;
     };
-  }, [category, departmentId, letterTypeId, classificationId, letterDate, numberingRuleId]);
+  }, [category, departmentId, letterTypeId, classificationId, letterDate, numberingRuleId, masterError]);
 
   const handleSubmit = async (mode: 'DRAFT' | 'REGISTER') => {
     setError(null);
 
+    if (masterError || submitting) return;
+    if (!letterDate || !registrationDate) {
+      setError('Tanggal surat dan tanggal registrasi wajib diisi.');
+      return;
+    }
     if (subject.trim().length < 5) {
       setError('Perihal surat wajib diisi minimal 5 karakter.');
       return;
@@ -294,10 +301,10 @@ export function LetterFormView({
         </div>
       </div>
 
-      {error && (
+      {(masterError || error) && (
         <div ref={errorBox} role="alert" className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-xs text-red-700 font-medium">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>{error}</span>
+          <span>{masterError || error}</span>
         </div>
       )}
 
@@ -353,6 +360,7 @@ export function LetterFormView({
               Departemen Penerbit / Tujuan <span className="text-red-600">*</span>
             </label>
             <select
+              aria-label="Departemen penerbit atau tujuan"
               value={departmentId}
               onChange={(e) => setDepartmentId(Number(e.target.value))}
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -370,6 +378,7 @@ export function LetterFormView({
               Jenis Surat <span className="text-red-600">*</span>
             </label>
             <select
+              aria-label="Jenis surat"
               value={letterTypeId}
               onChange={(e) => setLetterTypeId(Number(e.target.value))}
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -387,6 +396,7 @@ export function LetterFormView({
               Klasifikasi Kerahasiaan <span className="text-red-600">*</span>
             </label>
             <select
+              aria-label="Klasifikasi surat"
               value={classificationId}
               onChange={(e) => setClassificationId(Number(e.target.value))}
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -406,6 +416,7 @@ export function LetterFormView({
             <input
               type="date"
               required
+              aria-label="Tanggal surat"
               value={letterDate}
               onChange={(e) => setLetterDate(e.target.value)}
               className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -419,6 +430,7 @@ export function LetterFormView({
             <input
               type="date"
               required
+              aria-label="Tanggal registrasi sistem"
               value={registrationDate}
               onChange={(e) => setRegistrationDate(e.target.value)}
               className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -430,6 +442,7 @@ export function LetterFormView({
               Aturan Penomoran yang Digunakan
             </label>
             <select
+              aria-label="Aturan penomoran"
               value={numberingRuleId || ''}
               onChange={(e) =>
                 setNumberingRuleId(e.target.value ? Number(e.target.value) : undefined)
@@ -613,7 +626,7 @@ export function LetterFormView({
           <div className="flex flex-col sm:flex-row gap-3">
             <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || !!masterError}
               onClick={() => handleSubmit('DRAFT')}
               className="flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg transition-colors cursor-pointer sm:whitespace-nowrap"
             >
@@ -623,7 +636,7 @@ export function LetterFormView({
 
             {grants.includes('letter:register') && <button
               type="button"
-              disabled={submitting}
+              disabled={submitting || !!masterError}
               onClick={() => handleSubmit('REGISTER')}
               className="flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer sm:whitespace-nowrap"
             >

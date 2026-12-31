@@ -1,3 +1,7 @@
+import { performanceMonitor } from './src/lib/performance.ts';
+import { readCapacity } from './src/middleware/readCapacity.ts';
+import { databaseFailure } from './src/db/writeQueue.ts';
+import { safeAudit } from './src/lib/auditPrivacy.ts';
 import { newPassword } from './src/lib/passwordPolicy.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { checkFactor, enroll, mandatory, setup, validateMfaConfig } from './src/lib/mfa.ts';
@@ -89,6 +93,9 @@ const log = {
 };
 
 const app = express();
+const metrics = performanceMonitor();
+pool.on('connect', metrics.observe);
+app.use('/api', metrics.middleware);
 app.disable('x-powered-by');
 app.set('trust proxy', process.env.TRUST_PROXY_HOPS === '1' ? 1 : false);
 
@@ -163,6 +170,8 @@ app.use('/api', (req: Request, res: Response, next: NextFunction) => {
 app.use('/api/auth', express.json({ limit: '16kb' }));
 app.use('/api', express.json({ limit: '2mb' }));
 
+app.use('/api', readCapacity(pool.options.max ?? 10));
+
 // The slug selects a candidate company. Each session or Google membership
 // is subsequently verified within that company's restricted DB context.
 app.use('/api', async (req, res, next) => {
@@ -172,7 +181,10 @@ app.use('/api', async (req, res, next) => {
     const tenant = await resolveTenant(pool, slug);
     if (!tenant) return res.status(401).json({ error: 'Perusahaan atau kredensial tidak valid.' });
     return withTenant(tenant, () => next());
-  } catch (error) { next(error); }
+  } catch (error) {
+    if (databaseFailure(error)) return res.status(503).json({ error: 'Layanan sementara sibuk. Silakan coba kembali.' });
+    next(error);
+  }
 });
 
 // Ensure uploads directory exists on disk (object storage / local filesystem, NOT Base64 in DB)
@@ -292,14 +304,27 @@ app.post('/api/auth/login', async (req, res) => {
     ]).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({error:'Periksa data login.'});
     const input=parsed.data;
+    const failedLogin = async (factor: 'credentials' | 'invalid' | 'blocked' | 'unavailable') => {
+      // Do not record an unverified identity as the actor, or store submitted credentials.
+      await recordAuditLog({
+        userUid:'anonymous', userName:'Belum terautentikasi', userRole:'ANONYMOUS',
+        action:factor === 'credentials' ? 'LOGIN_FAILED' : 'MFA_FAILED',
+        entityType:'AUTH', entityId:'anonymous',
+        description:factor === 'credentials' ? 'Login gagal.' : 'Verifikasi MFA gagal.',
+        metadata:{provider:'googleToken' in input ? 'google' : 'password', factor},
+      });
+    };
     let google: {uid:string;authTime:number;email:string}|undefined;
     if ('googleToken' in input) {
       if (!currentTenant().features.google) return res.status(403).json({error:'Google SSO tidak aktif.'});
       const decoded=await adminAuth.verifyIdToken(input.googleToken).catch(()=>null);
       if(!decoded?.email_verified || !decoded.email || decoded.firebase.sign_in_provider!=='google.com' ||
-        Date.now()-decoded.auth_time*1000>600000) return res.status(401).json({error:'Silakan ulangi login Google.'});
+        Date.now()-decoded.auth_time*1000>600000) {
+        await failedLogin('credentials');
+        return res.status(401).json({error:'Silakan ulangi login Google.'});
+      }
       const member=await googleMember(decoded.uid,decoded.email);
-      if(!member) return res.status(403).json({error:'Akun Google tidak tersedia.'});
+      if(!member) { await failedLogin('credentials'); return res.status(403).json({error:'Akun Google tidak tersedia.'}); }
       google={uid:member.uid,authTime:decoded.auth_time*1000,email:member.email};
     }
     const result=await db.transaction(async tx=>{
@@ -320,10 +345,15 @@ app.post('/api/auth/login', async (req, res) => {
       await tx.execute(sql`UPDATE users SET last_login_at=now() WHERE uid=${user.uid}`);
       await recordAuditLog({userUid:user.uid,userName:user.name,userRole:user.roleCode,action:'LOGIN',
         entityType:'AUTH',entityId:user.uid,description:'Login berhasil.',
-        metadata:{ip,provider,factor:codes?'enrolled':factor}},tx);
+        metadata:{provider,factor:codes?'enrolled':factor}},tx);
       return {user,codes,token:await issueSession(user.uid,tx,req.get('user-agent'),provider,!!codes || factor!=='off')};
     });
-    if(!result)return res.status(401).json({error:'Email atau password tidak sesuai, atau akun nonaktif.'});
+    if(!result) {
+      await failedLogin('credentials');
+      return res.status(401).json({error:'Email atau password tidak sesuai, atau akun nonaktif.'});
+    }
+    if (result.challenge === 'invalid' || result.challenge === 'blocked' || result.challenge === 'unavailable')
+      await failedLogin(result.challenge);
     if(result.challenge){
       if(result.challenge==='invalid')return res.status(401).json({error:'Kode salah, sudah digunakan, atau kedaluwarsa.'});
       if(result.challenge==='blocked')return res.status(429).json({error:'Tunggu 5 menit sebelum mencoba kode lagi.'});
@@ -397,9 +427,11 @@ app.post('/api/auth/switch-demo', requireAuth, async (req: AuthRequest, res) => 
 
 app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const allDepts = await db.select().from(departments);
-    const allPerms = await db.select().from(permissions);
-    const dept = allDepts.find((d) => d.id === req.authUser?.departmentId) || null;
+    const departmentId = req.authUser!.departmentId;
+    const { dept, allPerms } = await db.transaction(async tx => ({
+      dept: departmentId ? (await tx.select().from(departments).where(eq(departments.id, departmentId)))[0] ?? null : null,
+      allPerms: await tx.select({code:permissions.code, roleCodes:permissions.roleCodes}).from(permissions),
+    }));
     const userPerms = allPerms
       .filter((p) => {
         try {
@@ -422,6 +454,7 @@ app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
       },
     });
   } catch (error: any) {
+    if (databaseFailure(error)) return res.status(503).json({ error: 'Layanan sementara sibuk. Silakan coba kembali.' });
     res.status(500).json({ error: 'Gagal memuat profil pengguna.' });
   }
 });
@@ -517,6 +550,7 @@ app.get('/api/dashboard', requireAuth, restrictDepartment, async (req: AuthReque
     const data = await getDashboardAnalytics({ year, month, departmentId, showAudit: currentTenant().features.auditTrail && req.authUser!.grants!.includes('audit:view'), restrictedContent: restrictedContent(req.authUser!.roleCode) });
     res.json(data);
   } catch (error: any) {
+    if (databaseFailure(error)) return res.status(503).json({ error: 'Layanan sementara sibuk. Silakan coba kembali.' });
     res.status(500).json({ error: 'Gagal memuat analitik dashboard.' });
   }
 });
@@ -527,24 +561,27 @@ app.get('/api/dashboard', requireAuth, restrictDepartment, async (req: AuthReque
 
 app.get('/api/master-bundle', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const [depts, types, classifications, rules, counters, settingsRows] = await Promise.all([
-      db.select().from(departments).orderBy(departments.code),
-      db.select().from(letterTypes).orderBy(letterTypes.code),
-      db.select().from(letterClassifications).orderBy(letterClassifications.id),
-      db.select().from(numberingRules).orderBy(numberingRules.id),
-      db.select().from(numberingCounters).orderBy(desc(numberingCounters.updatedAt)),
-      db.select().from(companySettings),
-    ]);
-
-    res.json({
-      departments: req.authUser!.roleCode === 'STAFF' ? depts.filter(d => d.id === req.authUser!.departmentId) : depts,
-      letterTypes: types,
-      classifications: restrictedContent(req.authUser!.roleCode) ? classifications.filter(c => visibleLevels.includes(c.confidentialityLevel)) : classifications,
-      numberingRules: rules,
-      numberingCounters: restrictedContent(req.authUser!.roleCode) ? [] : counters,
-      companySettings: settingsRows[0] || null,
-    });
+    const user = req.authUser!;
+    const limited = restrictedContent(user.roleCode);
+    // Use one tenant-scoped connection and a consistent snapshot of the form options.
+    const bundle = await db.transaction(async tx => {
+      const depts = await tx.select().from(departments)
+        .where(user.roleCode === 'STAFF' ? eq(departments.id, user.departmentId ?? -1) : undefined)
+        .orderBy(departments.code);
+      const types = await tx.select().from(letterTypes).orderBy(letterTypes.code);
+      const classifications = await tx.select().from(letterClassifications).orderBy(letterClassifications.id);
+      const rules = await tx.select().from(numberingRules).orderBy(numberingRules.id);
+      const counters = limited ? [] : await tx.select().from(numberingCounters).orderBy(desc(numberingCounters.updatedAt));
+      const [settings] = await tx.select().from(companySettings).limit(1);
+      return {
+        departments: depts, letterTypes: types,
+        classifications: limited ? classifications.filter(c => visibleLevels.includes(c.confidentialityLevel)) : classifications,
+        numberingRules: rules, numberingCounters: counters, companySettings: settings ?? null,
+      };
+    }, {isolationLevel:'repeatable read'});
+    res.json(bundle);
   } catch (error: any) {
+    if (databaseFailure(error)) return res.status(503).json({ error: 'Layanan sementara sibuk. Silakan coba kembali.' });
     res.status(500).json({ error: 'Gagal memuat data master.' });
   }
 });
@@ -1106,6 +1143,7 @@ app.get('/api/letters', requireAuth, restrictDepartment, async (req: AuthRequest
     });
     res.json(result);
   } catch (error: any) {
+    if (databaseFailure(error)) return res.status(503).json({ error: 'Layanan sementara sibuk. Silakan coba kembali.' });
     res.status(500).json({ error: 'Gagal memuat daftar surat.' });
   }
 });
@@ -1181,6 +1219,9 @@ app.post(
       res.status(201).json(created);
     } catch (error: any) {
       if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
+      if (databaseFailure(error)) {
+        return res.status(503).json({ error: 'Layanan sementara sibuk. Periksa status terakhir sebelum mencoba kembali.' });
+      }
       res.status(error instanceof DuplicateRequestError ? 409 : 400).json({ error: publicMessage(error, 'Gagal memproses registrasi surat.') });
     }
   }
@@ -1249,6 +1290,9 @@ app.post(
       res.json(updated);
     } catch (error: any) {
       if (error instanceof PlanError) return res.status(error.status).json({ error: error.message });
+      if (databaseFailure(error)) {
+        return res.status(503).json({ error: 'Layanan sementara sibuk. Periksa status terakhir sebelum mencoba kembali.' });
+      }
       res.status(400).json({ error: publicMessage(error, 'Gagal menerbitkan nomor resmi surat.') });
     }
   }
@@ -1330,7 +1374,7 @@ app.post(
         await recordAuditLog({
           userUid: user.uid, userName: user.name, userRole: user.roleCode,
           action: 'UPLOAD_ATTACHMENT', entityType: 'ATTACHMENT', entityId: String(created.id),
-          description: `Mengunggah lampiran "${file.originalname}" pada surat ${parent.officialNumber || parent.letterCode}`,
+          description: `Mengunggah lampiran pada surat ${parent.officialNumber || parent.letterCode}`,
           afterValue: created,
         }, tx);
         return created;
@@ -1414,7 +1458,7 @@ app.delete(
         await recordAuditLog({
           userUid: user.uid, userName: user.name, userRole: user.roleCode,
           action: 'DELETE_ATTACHMENT', entityType: 'ATTACHMENT', entityId: String(id),
-          description: `Menghapus lampiran "${att.fileName}" dari surat ID #${att.letterId}`,
+          description: `Menghapus lampiran dari surat ID #${att.letterId}`,
           beforeValue: att,
         }, tx);
         return true;
@@ -1484,6 +1528,7 @@ app.get('/api/reports', requireAuth, permits('report:view'), requireFeature('rep
       userActivity: Array.from(userActivityMap.values()),
     });
   } catch (error: any) {
+    if (databaseFailure(error)) return res.status(503).json({ error: 'Layanan sementara sibuk. Silakan coba kembali.' });
     res.status(500).json({ error: 'Gagal memuat laporan.' });
   }
 });
@@ -1503,7 +1548,13 @@ app.get(
       const limit = Math.min(100, Math.max(10, parseInt(req.query.limit as string) || 50));
       const offset = (page - 1) * limit;
 
+      const range = z.object({from:z.string().date().optional(),to:z.string().date().optional()}).safeParse(req.query);
+      if (!range.success || (range.data.from && range.data.to && range.data.from > range.data.to))
+        return res.status(400).json({error:'Periksa rentang tanggal audit.'});
+      const {from,to} = range.data;
       const conditions = [];
+      if (from) conditions.push(sql`${auditLogs.createdAt} >= (${from}::date::timestamp AT TIME ZONE 'Asia/Jakarta')::timestamp`);
+      if (to) conditions.push(sql`${auditLogs.createdAt} < ((${to}::date+1)::timestamp AT TIME ZONE 'Asia/Jakarta')::timestamp`);
       if (action !== 'ALL') conditions.push(eq(auditLogs.action, action));
       if (entityType !== 'ALL') conditions.push(eq(auditLogs.entityType, entityType));
       if (search.trim() !== '') {
@@ -1522,7 +1573,7 @@ app.get(
         db.select({ total: count() }).from(auditLogs).where(where),
       ]);
 
-      res.json({ items: logs, total: totalResult[0].total, page, limit });
+      res.json({ items: summaryOnly ? logs : logs.map(safeAudit), total: totalResult[0].total, page, limit });
     } catch (error: any) {
       res.status(500).json({ error: 'Gagal memuat audit trail.' });
     }
@@ -1625,7 +1676,7 @@ app.post('/api/users', requireAuth, requireRoles(superAdmins), async (req: AuthR
         action: 'UPDATE_USER_ROLE',
         entityType: 'USER',
         entityId: String(created.id),
-        description: `Menambahkan pengguna baru ${created.name} (${created.email}) dengan role ${created.roleCode}`,
+        description: `Menambahkan pengguna baru ${created.name} dengan role ${created.roleCode}`,
         afterValue: { ...created, passwordHash: '[REDACTED]' },
       }, tx);
       return created;
@@ -2042,6 +2093,7 @@ async function startServer() {
     });
   }
 
+  metrics.start(httpServer, pool, data => log.info('api_performance', data));
   httpServer.headersTimeout = 15_000;
   httpServer.requestTimeout = 60_000;
   const shutdown = () => {

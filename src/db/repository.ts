@@ -1,3 +1,6 @@
+import { currentTenant } from './tenancy.ts';
+import { TenantWriteQueue, databaseFailure } from './writeQueue.ts';
+import { auditJson, auditText, auditDescription, safeAudit } from '../lib/auditPrivacy.ts';
 import { PublicError } from '../lib/publicError.ts';
 import { checkWrite, PlanError } from './limits.ts';
 import { applicableRules, officeDate, officeYear } from '../lib/letterDates.ts';
@@ -724,11 +727,11 @@ export async function recordAuditLog(params: {
     action: params.action,
     entityType: params.entityType,
     entityId: params.entityId,
-    description: params.description,
-    beforeValueJson: params.beforeValue ? JSON.stringify(params.beforeValue) : null,
-    afterValueJson: params.afterValue ? JSON.stringify(params.afterValue) : null,
-    reason: params.reason || null,
-    metadataJson: params.metadata ? JSON.stringify(params.metadata) : null,
+    description: auditDescription(params.entityType, params.description),
+    beforeValueJson: auditJson(params.entityType, params.beforeValue),
+    afterValueJson: auditJson(params.entityType, params.afterValue),
+    reason: params.reason ? auditText(params.reason) : null,
+    metadataJson: auditJson('META', params.metadata),
   });
 }
 
@@ -745,7 +748,7 @@ export async function getUserByUid(uid: string) {
     const rows = await db.select().from(users).where(eq(users.uid, uid));
     return rows[0] || null;
   } catch (error) {
-    console.error('Database query failed in getUserByUid:', process.env.NODE_ENV === 'production' ? undefined : error);
+    console.error('Database query failed in getUserByUid:', databaseFailure(error) ?? 'query_error');
     throw new Error('Gagal mengambil data pengguna.', { cause: error });
   }
 }
@@ -916,6 +919,8 @@ async function activeReferences(tx: Reader, data: {
   return { dept, lType, lClass };
 }
 
+const letterWrites = new TenantWriteQueue();
+
 export async function createOrRegisterLetter(params: {
   requestKey?: string;
   category: 'OUTGOING' | 'INCOMING' | 'INTERNAL';
@@ -938,7 +943,7 @@ export async function createOrRegisterLetter(params: {
   userRole: string;
 }) {
   try {
-    return await db.transaction(async (tx) => {
+    return await letterWrites.run(currentTenant().id, () => db.transaction(async (tx) => {
       const { requestKey, userUid, userName, userRole, ...payload } = params;
       const requestId = requestKey && JSON.stringify([userUid, requestKey]);
       const fingerprint = crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
@@ -1057,7 +1062,7 @@ export async function createOrRegisterLetter(params: {
         await tx.insert(letterRequests).values({ requestId, fingerprint, letterId: createdLetter.id });
       }
 
-      await tx.insert(auditLogs).values({
+      await recordAuditLog({
         userUid: params.userUid,
         userName: params.userName,
         userRole: params.userRole,
@@ -1066,18 +1071,18 @@ export async function createOrRegisterLetter(params: {
         entityId: String(createdLetter.id),
         description:
           params.mode === 'REGISTER'
-            ? `Menerbitkan nomor surat resmi ${officialNumber} (${params.subject})`
-            : `Membuat draft surat ${letterCode} (${params.subject})`,
-        afterValueJson: JSON.stringify(createdLetter),
-      });
+            ? `Menerbitkan nomor surat resmi ${officialNumber}`
+            : `Membuat draft surat ${letterCode}`,
+        afterValue: createdLetter,
+      }, tx);
 
       return createdLetter;
-    });
+    }));
   } catch (error) {
     if (error instanceof DuplicateRequestError) throw error;
     if (error instanceof PlanError) throw error;
     if (error instanceof PublicError) throw error;
-    console.error('Transaction failed in createOrRegisterLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
+    console.error('Transaction failed in createOrRegisterLetter:', databaseFailure(error) ?? 'transaction_error');
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menyimpan atau menerbitkan surat.',
       { cause: error }
@@ -1094,7 +1099,7 @@ export async function publishDraftLetter(params: {
   userRole: string;
 }) {
   try {
-    return await db.transaction(async (tx) => {
+    return await letterWrites.run(currentTenant().id, () => db.transaction(async (tx) => {
       const existingRows = await tx.select().from(letters).where(eq(letters.id, params.letterId)).for('update');
       const existing = existingRows[0];
       if (!existing) {
@@ -1177,7 +1182,7 @@ export async function publishDraftLetter(params: {
 
       const updatedLetter = updatedRows[0];
 
-      await tx.insert(auditLogs).values({
+      await recordAuditLog({
         userUid: params.userUid,
         userName: params.userName,
         userRole: params.userRole,
@@ -1185,16 +1190,16 @@ export async function publishDraftLetter(params: {
         entityType: 'LETTER',
         entityId: String(existing.id),
         description: `Menerbitkan draft surat ${existing.letterCode} menjadi nomor resmi ${formattedResult.formatted}`,
-        beforeValueJson: JSON.stringify(existing),
-        afterValueJson: JSON.stringify(updatedLetter),
-      });
+        beforeValue: existing,
+        afterValue: updatedLetter,
+      }, tx);
 
       return updatedLetter;
-    });
+    }));
   } catch (error) {
     if (error instanceof PlanError) throw error;
     if (error instanceof PublicError) throw error;
-    console.error('Transaction failed in publishDraftLetter:', process.env.NODE_ENV === 'production' ? undefined : error);
+    console.error('Transaction failed in publishDraftLetter:', databaseFailure(error) ?? 'transaction_error');
     throw new Error(
       error instanceof Error ? error.message : 'Gagal menerbitkan nomor surat dari draft.',
       { cause: error }
@@ -1282,6 +1287,8 @@ export async function updateLetterDetails(params: {
         userName: params.userName,
         userRole: params.userRole,
         action: 'UPDATE_LETTER',
+        metadata: {changedFields: Object.keys(updateData).filter(k => k !== 'updatedAt' &&
+          existing[k as keyof typeof existing] !== updated[k as keyof typeof updated])},
         entityType: 'LETTER',
         entityId: String(existing.id),
         description: `Memperbarui informasi surat ${existing.officialNumber || existing.letterCode}`,
@@ -1336,7 +1343,7 @@ export async function cancelLetter(params: {
 
       const updated = updatedRows[0];
 
-      await tx.insert(auditLogs).values({
+      await recordAuditLog({
         userUid: params.userUid,
         userName: params.userName,
         userRole: params.userRole,
@@ -1344,10 +1351,10 @@ export async function cancelLetter(params: {
         entityType: 'LETTER',
         entityId: String(existing.id),
         description: `Membatalkan surat ${existing.officialNumber || existing.letterCode}`,
-        beforeValueJson: JSON.stringify(existing),
-        afterValueJson: JSON.stringify(updated),
+        beforeValue: existing,
+        afterValue: updated,
         reason: params.reason.trim(),
-      });
+      }, tx);
 
       return updated;
     });
@@ -1427,6 +1434,36 @@ export async function queryLetters(filters: {
       : letters.letterDate;
     const direction = filters.sortDir === 'asc' ? asc : desc;
     return await db.transaction(async tx => {
+      if (!filters.report) {
+        // Count substring matches during the same scan. Without a search the
+        // separate count lets PostgreSQL use the ordered index for pagination.
+        const search = !!filters.search?.trim();
+        const pageRows = await tx.select({
+          letter: letters, department: departments, letterType: letterTypes,
+          classification: letterClassifications,
+          matched: search ? sql<number>`count(*) over ()`.mapWith(Number) : sql<null>`null`,
+        }).from(letters)
+          .leftJoin(departments, eq(departments.id, letters.departmentId))
+          .leftJoin(letterTypes, eq(letterTypes.id, letters.letterTypeId))
+          .leftJoin(letterClassifications, eq(letterClassifications.id, letters.classificationId))
+          .where(where).orderBy(direction(sortColumn), direction(letters.id)).limit(limit).offset(offset);
+        const total = pageRows[0]?.matched ?? (offset === 0 && pageRows.length < limit
+          ? pageRows.length : (await tx.select({ total: count() }).from(letters).where(where))[0].total);
+        const files = new Map<number, (typeof letterAttachments.$inferSelect)[]>();
+        if (pageRows.length) {
+          const attachments = await tx.select().from(letterAttachments)
+            .where(inArray(letterAttachments.letterId, pageRows.map(r => r.letter.id)));
+          for (const file of attachments) {
+            const group = files.get(file.letterId) ?? [];
+            group.push(file);
+            files.set(file.letterId, group);
+          }
+        }
+        const items = pageRows.map(({letter, department, letterType, classification}) => ({
+          ...letter, department, letterType, classification, attachments: files.get(letter.id) ?? [],
+        }));
+        return { items, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) };
+      }
       const rows = tx.select().from(letters).where(where).orderBy(direction(sortColumn), direction(letters.id));
       const compact = filters.report && filters.compact;
       const rawRows = compact ? await tx.select({
@@ -1439,25 +1476,14 @@ export async function queryLetters(filters: {
         createdByUid: letters.createdByUid, createdByName: letters.createdByName,
         cancellationReason: letters.cancellationReason,
       }).from(letters).where(where).orderBy(direction(sortColumn), direction(letters.id))
-        : await (filters.report ? rows : rows.limit(limit).offset(offset));
-      const total = filters.report ? rawRows.length :
-        (await tx.select({ total: count() }).from(letters).where(where))[0].total;
+        : await rows;
+      const total = rawRows.length;
       const totalPages = Math.max(1, Math.ceil(total / limit));
       if (!rawRows.length) return { items: [], total, page, limit, totalPages };
 
       const allDepts = await tx.select().from(departments);
       const allTypes = await tx.select().from(letterTypes);
       const allClass = await tx.select().from(letterClassifications);
-      const files = new Map<number, (typeof letterAttachments.$inferSelect)[]>();
-      if (!filters.report) {
-        const attachments = await tx.select().from(letterAttachments)
-          .where(inArray(letterAttachments.letterId, rawRows.map(r => r.id)));
-        for (const file of attachments) {
-          const group = files.get(file.letterId) ?? [];
-          group.push(file);
-          files.set(file.letterId, group);
-        }
-      }
       const reference = ({code, name}: {code: string; name: string}) => ({code, name});
       const deptMap = new Map(allDepts.map(d => [d.id, compact ? reference(d) : d]));
       const typeMap = new Map(allTypes.map(t => [t.id, compact ? reference(t) : t]));
@@ -1468,13 +1494,13 @@ export async function queryLetters(filters: {
         department: deptMap.get(row.departmentId) || null,
         letterType: typeMap.get(row.letterTypeId) || null,
         classification: classMap.get(row.classificationId) || null,
-        attachments: files.get(row.id) ?? [],
+        attachments: [],
       }));
 
       return { items, total, page, limit, totalPages };
     }, { isolationLevel: 'repeatable read' });
   } catch (error) {
-    console.error('Database query failed in queryLetters:', process.env.NODE_ENV === 'production' ? undefined : error);
+    console.error('Database query failed in queryLetters:', databaseFailure(error) ?? 'query_error');
     throw new Error('Gagal memuat daftar surat dari database.', { cause: error });
   }
 }
@@ -1512,7 +1538,7 @@ export async function getLetterDetailById(letterId: number, staffDepartment: num
       classification: lClass || null,
       attachments,
       // Snapshots can contain text from an earlier classification or department.
-      historyLogs: fullHistory && !restricted ? historyLogs : historyLogs.map(log => ({
+      historyLogs: fullHistory && !restricted ? historyLogs.map(safeAudit) : historyLogs.map(log => ({
         ...log, beforeValueJson: null, afterValueJson: null, metadataJson: null,
         description: 'Aktivitas surat', reason: null,
       })),
@@ -1555,7 +1581,9 @@ export async function getDashboardAnalytics(filters: {
       const allDepts = await tx.select().from(departments);
       const allTypes = await tx.select().from(letterTypes);
       const recentAudits = filters.restrictedContent || !filters.showAudit ? [] :
-        await tx.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(10);
+        await tx.select({id:auditLogs.id,userName:auditLogs.userName,userRole:auditLogs.userRole,
+          action:auditLogs.action,entityType:auditLogs.entityType,description:auditLogs.description,
+          createdAt:auditLogs.createdAt}).from(auditLogs).orderBy(desc(auditLogs.createdAt),desc(auditLogs.id)).limit(10);
       return { groups, latest, allDepts, allTypes, recentAudits };
     }, { isolationLevel: 'repeatable read' });
 
@@ -1606,10 +1634,10 @@ export async function getDashboardAnalytics(filters: {
       byDepartment,
       byType,
       recentLetters,
-      recentAudits,
+      recentAudits: recentAudits.map(row => ({...row, description:auditDescription(row.entityType,row.description)})),
     };
   } catch (error) {
-    console.error('Database query failed in getDashboardAnalytics:', process.env.NODE_ENV === 'production' ? undefined : error);
+    console.error('Database query failed in getDashboardAnalytics:', databaseFailure(error) ?? 'query_error');
     throw new Error('Gagal memuat data analitik dashboard.', { cause: error });
   }
 }
@@ -1645,6 +1673,8 @@ export async function ensureInitialAdmin(): Promise<void> {
 export async function ensureIndexes(): Promise<void> {
   const indexes = [
     sql`CREATE INDEX IF NOT EXISTS tenant_letter_order ON letters(tenant_id, letter_date DESC, id DESC)`,
+    sql`CREATE INDEX IF NOT EXISTS tenant_dashboard_totals ON letters(tenant_id, letter_date)
+        INCLUDE (department_id, letter_type_id, status, category, classification_id)`,
     sql`CREATE INDEX IF NOT EXISTS tenant_attachment_letter ON letter_attachments(tenant_id, letter_id)`,
     sql`CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC)`,
     sql`CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id)`,

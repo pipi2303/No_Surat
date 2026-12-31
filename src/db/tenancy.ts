@@ -1,3 +1,4 @@
+import { termStatus } from '../lib/subscriptionTerm.ts';
 import { rolePermissions, actions, actionKeys } from '../lib/roleAccess.ts';
 import { evaluate, readPolicy, type Features } from '../lib/plans.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -19,6 +20,7 @@ export async function resolveTenant(pool: Pool, slug: string): Promise<Tenant | 
     FROM tenants t LEFT JOIN tenant_features f ON f.tenant_id=t.id
     WHERE t.slug=$1 AND t.active`, [slug]);
   const row = rows[0];
+  if (row && row.slug !== 'main' && termStatus(row.policy?.term) === 'expired') return;
   if (row) return { id: row.id, slug: row.slug, features: evaluate(readPolicy(row)).enabled };
 }
 
@@ -26,10 +28,10 @@ export async function resolveTenant(pool: Pool, slug: string): Promise<Tenant | 
 export async function restrictClient(client: PoolClient) {
   const { id } = currentTenant();
   // Serialize suspension with in-flight business transactions, including login.
-  const active = await client.query('SELECT id FROM tenants WHERE id=$1 AND active FOR SHARE', [id]);
+  const active = await client.query(`SELECT set_config('nosurat.tenant_id', id::text, true)
+    FROM tenants WHERE id=$1 AND active FOR SHARE`, [id]);
   if (!active.rowCount) throw new Error('Perusahaan tidak aktif.');
   await client.query('SET LOCAL ROLE nosurat_runtime');
-  await client.query("SELECT set_config('nosurat.tenant_id', $1, true)", [String(id)]);
 }
 
 const tables = ['users','login_sessions','user_roles','departments','letter_types',

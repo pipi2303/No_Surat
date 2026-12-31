@@ -11,3 +11,12 @@ coverage/
 uploads/
 backups/
 *.dump
+
+# Production secrets and encrypted recovery bundles
+*.key
+*.pem
+*.p12
+*.pfx
+*.gpg
+*.kbx
+production.env

@@ -30,6 +30,7 @@ export const plans: Record<'Starter' | 'Professional' | 'Enterprise', { included
   },
 };
 export type Policy = {
+  term?: import('./subscriptionTerm.ts').Term;
   plan: keyof typeof plans;
   addons: Feature[];
   blocked: Feature[];

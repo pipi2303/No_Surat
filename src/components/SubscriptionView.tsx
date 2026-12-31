@@ -1,3 +1,5 @@
+import { TermFields } from './TermFields.tsx';
+import { planLabel, termLabel, termStatus } from '../lib/subscriptionTerm.ts';
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -65,7 +67,7 @@ export function SubscriptionView({ onSaved, initialSlug = '' }: { initialSlug?: 
     event.preventDefault();
     if (!draft || !saved || saving) return;
     const { plan, addons, blocked, limits, disabled } = draft;
-    const payload = operator ? { plan, addons, blocked, limits }
+    const payload = operator ? { plan, addons, blocked, limits, term: draft.term ?? null }
       : { disabled: disabled.filter(k => evaluate(draft).grants[k]) };
     if (evaluate(saved.policy).enabled.google && !evaluate(draft).enabled.google &&
         !window.confirm('Pengguna Google harus masuk kembali dengan kata sandi. Lanjutkan?')) return;
@@ -116,8 +118,14 @@ export function SubscriptionView({ onSaved, initialSlug = '' }: { initialSlug?: 
           <h3 className="font-semibold">Pemakaian dan batas paket</h3>
           {operator ? <select aria-label="Paket" className={field} value={draft.plan}
             onChange={e => edit({ plan: e.target.value as Policy['plan'], limits: {} })}>
-            {keys(plans).map(p => <option key={p}>{p}</option>)}
-          </select> : <strong className="text-blue-700">{draft.plan}</strong>}
+            {keys(plans).map(p => <option key={p} value={p}>{planLabel(p)}</option>)}
+          </select> : <strong className="text-blue-700">{planLabel(draft.plan)}</strong>}
+        </div>
+        <div className="mt-4 space-y-3 rounded-lg bg-slate-50 p-3">
+          <p className="font-medium">Saat ini · {termLabel(saved.policy.term)}</p>
+          {termStatus(saved.policy.term) === 'ending' && <p className="text-amber-800">Masa berlaku tersisa maksimal 7 hari. Hubungi pengelola platform untuk perpanjangan.</p>}
+          {termStatus(saved.policy.term) === 'expired' && <p className="text-amber-800">Akses telah berakhir. Perpanjangan mencabut sesi, tautan reset, dan undangan lama. Terbitkan ulang undangan jika diperlukan.</p>}
+          {operator && saved.slug !== 'main' && <TermFields term={draft.term} onChange={term => edit({ term })}/>}
         </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {quotas.map(k => {

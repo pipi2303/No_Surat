@@ -1,3 +1,5 @@
+import { TermFields } from './TermFields.tsx';
+import { planLabel, termLabel, termStatus, type Term } from '../lib/subscriptionTerm.ts';
 import React, { useEffect, useRef, useState } from 'react';
 import { Building2, Copy, RefreshCw, Search, X } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';
@@ -80,6 +82,7 @@ export function PlatformView({
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [query, setQuery] = useState('');
+  const [term, setTerm] = useState<Term>(null);
   const [filter, setFilter] = useState('all');
   const guard = useFormGuard(busy);
   const focus = useRef<HTMLDivElement>(null);
@@ -125,6 +128,7 @@ export function PlatformView({
     guard.saved();
     setError('');
     setMessage('');
+    setTerm(null);
     setPanel(next);
   }
   function close() {
@@ -174,6 +178,7 @@ export function PlatformView({
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const values = Object.fromEntries(new FormData(e.currentTarget));
+    if (panel?.kind === 'new') return issue({...values, term});
     if (panel?.kind !== 'status') return issue(values);
     const { row, admin } = panel;
     run(async () => {
@@ -193,12 +198,19 @@ export function PlatformView({
   }
 
   const active = rows.filter((r) => r.active);
+  const available = active.filter(r => termStatus(r.term) !== 'expired');
+  const trial = (r: CompanyOverview) => r.active && r.term?.kind === 'trial' && termStatus(r.term) !== 'expired';
+  const ending = (r: CompanyOverview) => r.active && termStatus(r.term) === 'ending';
+  const expired = (r: CompanyOverview) => r.active && termStatus(r.term) === 'expired';
   const atLimit = (r: CompanyOverview) =>
     quotas.some((k) => r.limits[k] !== null && consumption(r, k) >= r.limits[k]!);
   const visible = rows.filter((r) => {
     const status = onboardingStatus(r);
     const matches =
       filter === 'all' ||
+      (filter === 'trial' && trial(r)) ||
+      (filter === 'ending' && ending(r)) ||
+      (filter === 'ended' && expired(r)) ||
       (filter === 'active' && status === 'Aktif') ||
       (filter === 'inactive' && !r.active) ||
       (filter === 'pending' && r.pending > 0) ||
@@ -206,7 +218,7 @@ export function PlatformView({
       (filter === 'limit' && atLimit(r)) ||
       (filter === 'needsAdmin' && r.active && !r.admins);
     return (
-      matches && [r.slug, r.name, r.code, r.plan].join(' ').toLowerCase().includes(query.trim().toLowerCase())
+      matches && [r.slug, r.name, r.code, r.plan, planLabel(r.plan)].join(' ').toLowerCase().includes(query.trim().toLowerCase())
     );
   });
   const changing = panel?.kind === 'status' ? (panel.admin ?? panel.row) : undefined;
@@ -229,11 +241,14 @@ export function PlatformView({
       </header>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         {[
-          ['Perusahaan aktif', active.filter((r) => r.admins > 0).length],
+          ['Perusahaan aktif', available.filter((r) => r.admins > 0).length],
           ['Belum ada admin aktif', active.filter((r) => !r.admins).length],
           ['Undangan kedaluwarsa', rows.reduce((n, r) => n + r.expired, 0)],
           ['Ditangguhkan', rows.length - active.length],
           ['Undangan terbuka', rows.reduce((n, r) => n + r.pending, 0)],
+          ['Uji coba berjalan', rows.filter(trial).length],
+          ['Berakhir dalam ≤ 7 hari', rows.filter(ending).length],
+          ['Paket berakhir', rows.filter(expired).length],
           ['Mencapai kuota', rows.filter(atLimit).length],
         ].map(([label, value]) => (
           <div key={label} className="rounded-xl border border-slate-200 bg-white p-4">
@@ -423,10 +438,11 @@ export function PlatformView({
                             Paket awal
                             <select name="plan" className={field} defaultValue="Enterprise">
                               {keys(plans).map((p) => (
-                                <option key={p}>{p}</option>
+                                <option key={p} value={p}>{planLabel(p)}</option>
                               ))}
                             </select>
                           </label>
+                          <TermFields term={term} onChange={value => {guard.mark(); setTerm(value);}} />
                         </div>
                       )}
                       <div className="grid gap-3 sm:grid-cols-2">
@@ -506,6 +522,9 @@ export function PlatformView({
               <option value="needsAdmin">Belum ada admin aktif</option>
               <option value="expired">Undangan kedaluwarsa</option>
               <option value="pending">Ada undangan</option>
+              <option value="trial">Uji coba berjalan</option>
+              <option value="ending">Berakhir dalam ≤ 7 hari</option>
+              <option value="ended">Paket berakhir</option>
               <option value="limit">Mencapai kuota</option>
             </select>
           </div>
@@ -515,17 +534,20 @@ export function PlatformView({
                 <div>
                   <h3 className="font-bold">{row.name}</h3>
                   <p className="mt-1 break-all text-xs text-slate-500">
-                    {row.slug} · {row.plan} · {row.admins} admin aktif · {row.pending} undangan terbuka
+                    {row.slug} · {planLabel(row.plan)} · {row.admins} admin aktif · {row.pending} undangan terbuka
                     {row.expired > 0 && <span className="text-amber-800"> · {row.expired} kedaluwarsa</span>}
+                  </p>
+                  <p className={expired(row) || ending(row) ? 'mt-1 text-xs font-semibold text-amber-800' : 'mt-1 text-xs text-slate-600'}>
+                    {termLabel(row.term)}{ending(row) && ' · Segera berakhir'}
                   </p>
                 </div>
                 <span
-                  className={`rounded-full px-3 py-1 text-xs font-semibold ${row.active && row.admins ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${row.active && !expired(row) && row.admins ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-800'}`}
                 >
                   {onboardingStatus(row)}
                 </span>
               </div>
-              {row.active && !row.admins && (
+              {row.active && !expired(row) && !row.admins && (
                 <p className="text-xs text-amber-800">
                   {row.pending
                     ? 'Konfirmasi aktivasi dengan penerima undangan.'
@@ -537,10 +559,11 @@ export function PlatformView({
                 {row.active && (
                   <>
                     <button className={button} onClick={() => onPackage(row.slug)}>
-                      Atur paket
+                      {expired(row) ? 'Perpanjang paket' : 'Atur paket'}
                     </button>
                     <button
                       className={button}
+                      disabled={expired(row)}
                       onClick={() => (row.slug === 'main' ? onUsers() : showAdmins(row))}
                     >
                       Kelola admin

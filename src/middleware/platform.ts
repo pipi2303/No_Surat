@@ -1,3 +1,5 @@
+import { auditText } from '../lib/auditPrivacy.ts';
+import { termInput } from './termInput.ts';
 import { newPassword } from '../lib/passwordPolicy.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { Router, type Response, type Request } from 'express';
@@ -24,6 +26,7 @@ const inviteInput = z.object({ name: z.string().trim().min(3).max(100), email: c
 const createInput = companyInput
   .extend({
     adminName: inviteInput.shape.name,
+    term: termInput,
     plan: z.enum(['Starter', 'Professional', 'Enterprise']),
   })
   .strict();
@@ -60,6 +63,7 @@ platform.get('/', async (_req, res) => {
           version: r.status_version,
           active: r.active,
           plan: policy.plan,
+          term: policy.term ?? null,
           limits: evaluate(policy).limits,
           admins: Number(r.admins),
           pending: Number(r.pending),
@@ -110,7 +114,7 @@ platform.get('/:slug/history', async (req, res) => {
         ORDER BY id DESC LIMIT 21`)
       ).rows;
     });
-    res.json({ items: events.slice(0, 20), more: events.length > 20 });
+    res.json({ items: events.slice(0, 20).map(e => ({...e,description:auditText(String(e.description))})), more: events.length > 20 });
   } catch (e) {
     failure(res, e);
   }
@@ -150,7 +154,7 @@ async function invite(
     actor,
     id,
     previous ? 'REISSUE_INVITE' : 'INVITE_ADMIN',
-    (previous ? 'Mengganti undangan Super Admin untuk ' : 'Menerbitkan undangan Super Admin untuk ') + email,
+    (previous ? 'Mengganti undangan Super Admin #' : 'Menerbitkan undangan Super Admin #') + result.rows[0].invitation_id,
   );
   return { id: result.rows[0].invitation_id, slug, email, token, expires: result.rows[0].expires_at };
 }
@@ -165,6 +169,7 @@ platform.post('/', async (req: AuthRequest, res) => {
       .json(
         await onboard(company, data.plan, actor, (tx, id) =>
           invite(tx, id, data.slug, actor, data.adminName, data.email),
+          data.term,
         ),
       );
   } catch (e) {
@@ -254,7 +259,7 @@ platform.delete('/:slug/invitations', async (req: AuthRequest, res) => {
         sql`DELETE FROM admin_invitations WHERE email=${email} AND invitation_id=${invitationId} RETURNING email`,
       );
       if (!result.rows.length) throw new PlanError('Undangan sudah tidak berlaku.', 409);
-      await platformAudit(tx, req.authUser!, id, 'REVOKE_INVITE', 'Mencabut undangan untuk ' + email);
+      await platformAudit(tx, req.authUser!, id, 'REVOKE_INVITE', 'Mencabut undangan #' + invitationId);
     });
     res.json({ ok: true });
   } catch (e) {
@@ -272,7 +277,7 @@ platform.put('/:slug/admins/:id', async (req: AuthRequest, res) => {
       const [admin] = (
         await tx.execute(sql`UPDATE users SET is_active=${active},revoked_before=clock_timestamp(),updated_at=now()
         WHERE id=${adminId} AND role_code='SUPER_ADMIN' AND NOT is_demo AND is_active<>${active}
-        RETURNING uid,email`)
+        RETURNING uid`)
       ).rows;
       if (!admin) throw new PlanError('Admin tidak ditemukan atau status telah berubah.', 409);
       await tx.execute(sql`DELETE FROM login_sessions WHERE uid=${admin.uid}`);
@@ -281,7 +286,7 @@ platform.put('/:slug/admins/:id', async (req: AuthRequest, res) => {
         req.authUser!,
         id,
         active ? 'ENABLE_ADMIN' : 'DISABLE_ADMIN',
-        (active ? 'Mengaktifkan ' : 'Menonaktifkan ') + admin.email + ' · ' + reason,
+        (active ? 'Mengaktifkan ' : 'Menonaktifkan ') + 'admin #' + adminId + ' · ' + reason,
       );
     });
     res.json({ ok: true });
@@ -317,7 +322,7 @@ export async function activateAdmin(req: Request, res: Response) {
           action: 'ACTIVATE_ADMIN',
           entityType: 'USER',
           entityId: admin.uid,
-          description: 'Aktivasi akun Super Admin ' + email,
+          description: 'Aktivasi akun Super Admin #' + admin.id,
         },
         tx,
       );

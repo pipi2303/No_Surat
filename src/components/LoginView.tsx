@@ -1,3 +1,4 @@
+import { publicAuthRequest } from '../lib/requestGuard.ts';
 import { Authenticator, RecoveryCodes, type Setup } from './Authenticator.tsx';
 import { AuthCard, type AuthMode } from './AuthCard.tsx';
 import React, { useState } from 'react';
@@ -298,7 +299,7 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
             </div>
           </div>
           <button className="auth-submit" disabled={loading}>
-            Masuk ke Aplikasi{' '}
+            {loading ? 'Memeriksa akun…' : 'Masuk ke Aplikasi'}{' '}
             {loading ? <Loader2 size={18} className="animate-spin" /> : <ArrowRight size={18} />}
           </button>
           {google && (
@@ -351,6 +352,7 @@ function RecoveryForm({
   const [error, setError] = useState('');
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const data = new FormData(e.currentTarget);
     const slug = token ? company : String(data.get('company')).trim().toLowerCase();
     const password = String(data.get('password') ?? '');
@@ -360,7 +362,7 @@ function RecoveryForm({
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/auth/' + (token ? 'reset-password' : 'forgot-password'), {
+      const response = await publicAuthRequest('/api/auth/' + (token ? 'reset-password' : 'forgot-password'), {
         method: 'POST',
         credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'X-Surat-Tenant': slug },

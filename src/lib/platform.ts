@@ -1,3 +1,4 @@
+import { termStatus, type Term } from './subscriptionTerm.ts';
 import type { Limits, Quota, Policy } from './plans.ts';
 
 export type CompanyOverview = {
@@ -7,6 +8,7 @@ export type CompanyOverview = {
   active: boolean;
   version: number;
   plan: Policy['plan'];
+  term?: Term;
   limits: Limits;
   usage: Record<Quota, number>;
   admins: number;
@@ -30,8 +32,9 @@ export type PlatformEvent = {
   at: string;
 };
 
-export function onboardingStatus(row: Pick<CompanyOverview, 'active' | 'admins' | 'pending'>) {
+export function onboardingStatus(row: Pick<CompanyOverview, 'active' | 'admins' | 'pending' | 'term'>) {
   if (!row.active) return 'Ditangguhkan';
+  if (termStatus(row.term) === 'expired') return 'Paket berakhir';
   if (row.admins) return 'Aktif';
   return row.pending ? 'Menunggu aktivasi' : 'Perlu admin';
 }

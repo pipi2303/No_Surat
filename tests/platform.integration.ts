@@ -9,7 +9,8 @@ if (!QA_PORT || !/^\d+$/.test(QA_PORT) || !QA_EMAIL || !QA_MAIN_PASSWORD || !QA_
 const slug = 'test-' + randomUUID();
 const email = 'new@example.org';
 const password = randomUUID();
-const company = { slug, name: 'PT Test', code: 'TST', adminName: 'Admin Test', email, plan: 'Starter' };
+const term = {kind:'trial', until:officeDate()};
+const company = { term, slug, name: 'PT Test', code: 'TST', adminName: 'Admin Test', email, plan: 'Starter' };
 function client(tenant: string) {
   let token = '';
   async function api(path: string, data?: object, expected = 200, method = data ? 'POST' : 'GET') {
@@ -76,6 +77,18 @@ const letter = await a.api(
 const overview = await owner.api('platform');
 const row = overview.find((r: any) => r.slug === slug);
 assert.equal(row.plan, 'Starter');
+assert.deepEqual(row.term,term);
+const packagePath = 'subscriptions/' + slug;
+const initial = await owner.api(packagePath);
+const update = {plan:'Starter',limits:{},addons:[],blocked:[],revision:initial.revision};
+await a.api(packagePath,{revision:initial.revision,disabled:[],term:null},400,'PUT');
+await owner.api(packagePath,{...update,term:{...term,until:'2000-01-01'}},400,'PUT');
+await owner.api('subscriptions/main',{...update,revision:(await owner.api('subscriptions/main')).revision,term},400,'PUT');
+const saved = await owner.api(packagePath,update,200,'PUT');
+assert.deepEqual(saved.policy.term,term);
+await owner.api(packagePath,{...update,term:null},409,'PUT');
+const converted = await owner.api(packagePath,{...update,revision:saved.revision,term:{...term,kind:'subscription'}},200,'PUT');
+assert.equal(converted.policy.term.kind,'subscription');
 assert.equal(row.usage.registrations, 1);
 assert(!JSON.stringify(overview).includes(letter.subject));
 const admins = await owner.api(path + '/admins');
@@ -117,7 +130,7 @@ await beta.api(path + '/history', undefined, 403);
 const history = await owner.api(path + '/history');
 assert.equal(history.items[0].action, 'SUSPEND_TENANT');
 assert(history.items.some((item: any) => item.action === 'REISSUE_INVITE'));
-for (const secret of [third.token, letter.subject, letter.officialNumber, 'token_hash', 'passwordHash']) {
+for (const secret of [email, inviteTwo.email, third.email, third.token, letter.subject, letter.officialNumber, 'token_hash', 'passwordHash']) {
   assert(!JSON.stringify(history).includes(secret));
 }
 const older = await owner.api(path + '/history?before=' + history.items[0].id);

@@ -1,8 +1,17 @@
 # /etc/cron.d/nosurat — host local time
 PATH=/usr/local/bin:/usr/bin:/bin
 BACKUP_ROOT=/mnt/nosurat-backups
+BACKUP_OFFSITE=/mnt/nosurat-offsite
+BACKUP_KEY_FILE=/etc/nosurat/backup.key
 APP_CONTAINER=nosurat_app
 DB_CONTAINER=nosurat_db
 APP_PORT=8080
-15 2 * * * root mountpoint -q "$BACKUP_ROOT" && python3 /opt/No_Surat/ops/operations.py backup >>/var/log/nosurat-backup.log || echo 'No Surat backup or recovery failed'
-*/5 * * * * root mountpoint -q "$BACKUP_ROOT" && python3 /opt/No_Surat/ops/operations.py monitor >>/var/log/nosurat-monitor.log || echo 'No Surat health, disk or backup alert'
+REQUIRE_MOUNT=1
+MAILTO=""
+15 2 1 * * root (mountpoint -q "$BACKUP_ROOT" && python3 /opt/No_Surat/ops/operations.py scheduled-backup || echo 'Backup failed') >>/var/log/nosurat-backup.log 2>&1
+15 3 8,15,22,28 * * root python3 /opt/No_Surat/ops/operations.py rehearse >>/var/log/nosurat-backup.log 2>&1
+*/30 * * * * root python3 /opt/No_Surat/ops/operations.py monitor >>/var/log/nosurat-monitor.log 2>&1
+20 7 * * * root python3 /opt/No_Surat/ops/operations.py maintain >>/var/log/nosurat-maintenance.log 2>&1
+# Configure a monitored mailbox or root mail alias on the host.
+MAILTO=root
+15 7 * * * root python3 /opt/No_Surat/ops/operations.py report

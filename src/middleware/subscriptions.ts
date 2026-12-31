@@ -1,3 +1,5 @@
+import { termInput } from './termInput.ts';
+import { termStatus, termLabel } from '../lib/subscriptionTerm.ts';
 import { Router } from 'express';
 import { z } from 'zod';
 import { sql } from 'drizzle-orm';
@@ -19,7 +21,7 @@ const list = z.array(z.enum(features as [Feature, ...Feature[]])).max(features.l
 const revision = z.number().int().nonnegative();
 const limit = z.number().int().nonnegative().max(10000000).nullable().optional();
 const operatorChange = z.object({
-  revision, plan: z.enum(['Starter', 'Professional', 'Enterprise']), addons: list, blocked: list,
+  term: termInput, revision, plan: z.enum(['Starter', 'Professional', 'Enterprise']), addons: list, blocked: list,
   limits: z.object({ users: limit, departments: limit, registrations: limit, storage: limit }).strict(),
 }).strict();
 const localChange = z.object({ revision, disabled: list }).strict();
@@ -60,7 +62,10 @@ async function settings(req: AuthRequest, res: import('express').Response, next:
         if (data.revision !== version) throw new PlanError('Pengaturan telah berubah. Muat ulang sebelum menyimpan.', 409);
         if ('plan' in data) {
           if (data.addons.some(k => data.blocked.includes(k))) throw new PlanError('Pilihan fitur bertentangan.', 400);
-          policy = { ...before, plan: data.plan, limits: data.limits, addons: data.addons, blocked: data.blocked };
+          if (slug === 'main' && data.term) throw new PlanError('Perusahaan utama tidak dapat dibatasi waktunya.', 400);
+          if (termStatus(before.term) === 'expired' && data.term === undefined)
+            throw new PlanError('Tentukan masa berlaku baru untuk memperpanjang akses.', 400);
+          policy = { ...before, term: data.term === undefined ? before.term : data.term, plan: data.plan, limits: data.limits, addons: data.addons, blocked: data.blocked };
         } else {
           const grants = evaluate(before).grants;
           if (data.disabled.some(k => !grants[k])) throw new PlanError('Fitur tidak termasuk dalam paket.');
@@ -83,10 +88,17 @@ async function settings(req: AuthRequest, res: import('express').Response, next:
       // No business data is read as the owner. Return aggregate consumption only.
       await tx.execute(sql`SET LOCAL ROLE nosurat_runtime`);
       await tx.execute(sql`SELECT set_config('nosurat.tenant_id',${String(id)},true)`);
+      if (policy !== before && termStatus(before.term) === 'expired') {
+        // A renewal must not reactivate sessions or credentials issued before expiry.
+        await tx.execute(sql`DELETE FROM login_sessions`);
+        await tx.execute(sql`DELETE FROM password_resets`);
+        await tx.execute(sql`DELETE FROM admin_invitations`);
+        await tx.execute(sql`UPDATE users SET revoked_before=clock_timestamp()`);
+      }
       if (policy !== before) await recordAuditLog({
         userUid: actor.uid, userName: actor.name, userRole: operator ? 'PLATFORM_OWNER' : actor.roleCode,
         action: 'UPDATE_SUBSCRIPTION', entityType: 'TENANT', entityId: String(id),
-        description: 'Pengaturan fitur dan kuota diperbarui untuk ' + slug,
+        description: 'Pengaturan paket ' + slug + ' · ' + termLabel(before.term) + ' → ' + termLabel(policy.term),
         beforeValue: before, afterValue: policy,
       }, tx);
       const usage: Partial<Record<typeof quotas[number], number>> = {};

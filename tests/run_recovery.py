@@ -1,0 +1,188 @@
+"""Full recovery rehearsal using only two ephemeral PostgreSQL clusters."""
+import argparse
+import json
+from unittest.mock import patch
+import os
+from pathlib import Path
+import secrets
+from shutil import copytree
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+from run_e2e import database
+from run_integrity import run, port
+
+ROOT = Path(__file__).resolve().parents[1]
+NODE = ['node', '--import', 'tsx']
+TARGET = 'nosurat_check_dr'
+
+
+def sql(cid, name, query):
+    return subprocess.check_output(['docker','exec','-i',cid,'psql','-X','-qAt',
+        '-U','postgres','-d',name,'-v','ON_ERROR_STOP=1'], input=query, text=True, timeout=60).strip()
+
+
+def contents(cid, name):
+    # Small synthetic dataset only. Do not print the rows or persist the comparison.
+    tables = ['tenants','tenant_features','users','letters','letter_attachments',
+              'numbering_rules','numbering_counters','letter_requests','audit_logs','company_settings']
+    return sql(cid, name, ''.join(
+        f"SELECT '{table}',to_jsonb(t) FROM public.{table} t ORDER BY to_jsonb(t);" for table in tables))
+
+
+def archive_command(cid, name, archive, uploads, verify=False, failure=None):
+    cmd = [sys.executable, ROOT/'ops/recovery.py', 'verify' if verify else 'backup',
+           archive, '--container', cid, '--uploads', uploads]
+    if verify:
+        cmd += ['--database', TARGET]
+    env = dict(PATH=os.environ['PATH'], PGUSER='postgres', PGDATABASE=name)
+    result = subprocess.run(cmd, env=env, timeout=240, text=True, stderr=subprocess.PIPE if failure else None)
+    if failure:
+        if not result.returncode or failure not in result.stderr:
+            raise RuntimeError('Unexpected archive validation result')
+        if uploads.exists() or sql(cid, name, "SELECT 1 FROM pg_database WHERE datname='nosurat_check_dr'"):
+            raise RuntimeError('Damaged archive left a partial restore')
+    else:
+        result.check_returncode()
+
+
+def encrypt_and_rehearse(base, archive, source):
+    sys.path.insert(0, str(ROOT))
+    from ops import operations as op
+    from ops import sealed
+    primary, remote = base/'primary', base/'external'
+    primary.mkdir()
+    remote.mkdir()
+    key = base/'key'
+    key.write_text(secrets.token_hex(32))
+    dest = primary/time.strftime('surat-%Y%m%dT%H%M%SZ', time.gmtime())
+    with patch.dict(os.environ, BACKUP_KEY_FILE=str(key), BACKUP_OFFSITE=str(remote)), \
+            patch.object(op, 'DB', source), patch.object(op, 'offsite', return_value=remote):
+        sealed.seal(archive, dest, sealed.key_file([primary, remote]))
+        op.verify_encrypted(dest, key)
+        (dest/'verified').touch()
+        op.exercise(primary, dest, key, scheduled=True)
+        if not json.loads((primary/'.recovery.json').read_text())['ok']:
+            raise RuntimeError('Missing successful restore status')
+        for directory in (dest,remote/dest.name):
+            if {p.name for p in directory.iterdir()} != {sealed.BUNDLE, 'verified', 'sha256'}:
+                raise RuntimeError('Unexpected file in backup storage')
+    print('Encrypted local and simulated external copies restored independently',flush=True)
+    return remote/dest.name, key
+
+
+def drill(base, encrypted):
+    work = base/'server'
+    work.mkdir()
+    archive = base/'backup'
+    uploads = work/'uploads'
+    credentials = {}
+
+    def seed(_suite, directory, env, password):
+        credentials.update(PATH=env['PATH'], QA_PORT=env['PORT'], QA_EMAIL=env['INITIAL_ADMIN_EMAIL'],
+                           QA_MAIN_PASSWORD=password, QA_DR='seed')
+        subprocess.run(NODE+['tests/recovery.integration.ts'], env=credentials, cwd=directory, check=True, timeout=90)
+
+    secret = secrets.token_hex(24)
+    with database(secret) as source:
+        run(work, source, secret, suite='recovery', check_suite=seed)
+        name = 'qa_recovery'
+        sql(source,name,"""
+          INSERT INTO admin_invitations(tenant_id,email,name,token_hash,expires_at)
+            SELECT id,'invite@example.org','QA','invite-'||id,now()+interval '1 day' FROM tenants;
+          INSERT INTO password_resets(tenant_id,uid,email,token_hash,expires_at)
+            SELECT tenant_id,uid,email,'reset-'||uid,now()+interval '1 day' FROM users;
+          INSERT INTO audit_logs(tenant_id,user_uid,user_name,user_role,action,entity_type,entity_id,description,created_at)
+            SELECT id,'qa','QA','STAFF','DR_EXPIRED','TEST','0','QA',now()-interval '4 months' FROM tenants;
+        """)
+        for table in ('login_sessions', 'admin_invitations', 'password_resets'):
+            if sql(source,name,'SELECT count(*) FROM ' + table) != '2':
+                raise RuntimeError('Missing temporary records in ' + table)
+        before = contents(source,name)
+        start = time.monotonic()
+        archive_command(source,name,archive,uploads)
+        print('Backup seconds',round(time.monotonic()-start,2),flush=True)
+        # Corrupt only copies of data generated by this rehearsal.
+        damaged = base/'damaged'
+        copytree(archive,damaged)
+        manifest = json.loads((damaged/'manifest.json').read_text())
+        for entry in ['database.dump','uploads/'+manifest['snapshot']['files'][0]]:
+            path = damaged/entry
+            data = path.read_bytes()
+            path.write_bytes(data+b'QA')
+            archive_command(source,name,damaged,base/'unused',True,'Archive checksum mismatch')
+            path.write_bytes(data)
+        del manifest['checks']['database.dump']
+        (damaged/'manifest.json').write_text(json.dumps(manifest))
+        archive_command(source,name,damaged,base/'unused',True,'Incomplete archive checksums')
+        print('Rejected corrupt dump, corrupt attachment and missing checksum',flush=True)
+
+        if encrypted:
+            copy, key = encrypt_and_rehearse(base, archive, source)
+
+    # The source cluster no longer exists. Move the original uploads out of the server tree.
+    uploads.rename(base/'unavailable')
+    start = time.monotonic()
+    secret = secrets.token_hex(24)
+    if encrypted:
+        archive = base/'decrypted'
+        subprocess.run([sys.executable, ROOT/'ops/sealed.py', copy, archive],
+                       env=dict(PATH=os.environ['PATH'], BACKUP_KEY_FILE=str(key)), check=True, timeout=120)
+    with database(secret) as target:
+        for _ in range(60):
+            if not subprocess.run(['docker','exec',target,'pg_isready','-h','127.0.0.1','-U','postgres'],
+                                  stdout=subprocess.DEVNULL,timeout=15).returncode:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('New cluster not ready')
+        archive_command(target,'postgres',archive,uploads,True)
+        if contents(target,TARGET) != before:
+            raise RuntimeError('Restored business data differs from source')
+        print('Restore and data comparison seconds',round(time.monotonic()-start,2),flush=True)
+        sql(target,TARGET,(ROOT/'ops/audit-prune.sql').read_text())
+        if sql(target,TARGET,"SELECT count(*) FROM audit_logs WHERE action='DR_EXPIRED'") != '0':
+            raise RuntimeError('Expired audit entries retained')
+        if sql(target,TARGET,"SELECT count(DISTINCT tenant_id) FROM audit_logs WHERE action='REGISTER_LETTER'") != '2':
+            raise RuntimeError('Recent audit entries missing')
+        host = subprocess.check_output(['docker','port',target,'5432/tcp'],text=True,timeout=20).strip()
+        if not host.startswith('127.0.0.1:'):
+            raise RuntimeError('Local PostgreSQL required')
+        web = secrets.token_hex(24)
+        credentials.update(QA_PORT=port(),QA_DR='restored')
+        env = dict(PATH=os.environ['PATH'], NODE_ENV='production', PORT=credentials['QA_PORT'],
+                   SQL_HOST='127.0.0.1', PGPORT=host.split(':')[1], SQL_DB_NAME=TARGET, APP_URL='https://qa.invalid')
+        subprocess.run(NODE+['src/db/migrate.ts'],cwd=work,timeout=120,check=True,
+                       env=dict(env,SQL_USER='postgres',SQL_PASSWORD=secret,SQL_WEB_PASSWORD=web))
+        app = subprocess.Popen(NODE+['server.ts'],cwd=work,env=dict(env,SQL_USER='nosurat_web',SQL_PASSWORD=web))
+        try:
+            for _ in range(120):
+                if app.poll() is not None:
+                    raise RuntimeError('Restored server stopped')
+                try:
+                    with urllib.request.urlopen('http://127.0.0.1:'+env['PORT']+'/api/health',timeout=3) as response:
+                        if response.status == 200:
+                            break
+                except OSError:
+                    pass
+                time.sleep(.25)
+            else:
+                raise RuntimeError('Restored server unavailable')
+            print('Time to healthy server seconds',round(time.monotonic()-start,2),flush=True)
+            subprocess.run(NODE+['tests/recovery.integration.ts'],env=credentials,cwd=work,check=True,timeout=90)
+            print('Recovery drill including functional verification seconds',round(time.monotonic()-start,2))
+        finally:
+            app.terminate()
+            app.wait(timeout=35)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--encrypted', action='store_true')
+    args = parser.parse_args()
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as temp:
+        drill(Path(temp), args.encrypted)

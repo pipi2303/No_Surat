@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { maintenance } from './index.ts';
 import { tenantFeatures, users } from './schema.ts';
 import { ensureSeeded, recordAuditLog } from './repository.ts';
+import { termLabel } from '../lib/subscriptionTerm.ts';
 import { defaultPolicy, type Policy } from '../lib/plans.ts';
 
 export const companyInput = z.object({
@@ -45,14 +46,15 @@ export async function onboard<T>(
   plan: Policy['plan'],
   actor: Actor,
   setup: (tx: PlatformTx, id: number) => Promise<T>,
+  term?: Policy['term'],
 ) {
   return maintenance.transaction(async (tx) => {
     const [tenant] = (await tx.execute<{id:number}>(sql`INSERT INTO tenants(slug) VALUES (${company.slug}) RETURNING id`)).rows;
-    await tx.insert(tenantFeatures).values({ tenantId: tenant.id, policy: { ...defaultPolicy(), plan } });
+    await tx.insert(tenantFeatures).values({ tenantId: tenant.id, policy: { ...defaultPolicy(), plan, term } });
     await scopePlatformTx(tx, tenant.id);
     await ensureSeeded(company, tx);
     const result = await setup(tx, tenant.id);
-    await platformAudit(tx, actor, tenant.id, 'CREATE_TENANT', 'Inisialisasi ' + company.name + ' · ' + plan);
+    await platformAudit(tx, actor, tenant.id, 'CREATE_TENANT', 'Inisialisasi ' + company.name + ' · ' + plan + ' · ' + termLabel(term));
     return result;
   });
 }
@@ -72,6 +74,6 @@ export async function createAdmin(
       passwordHash,
       roleCode: 'SUPER_ADMIN',
     })
-    .returning({ uid: users.uid });
+    .returning({ uid: users.uid, id: users.id });
   return admin;
 }

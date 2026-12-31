@@ -41,11 +41,12 @@ def digest(path):
 
 def snapshot(database):
     tables = query(database, "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename NOT IN ('login_sessions', 'admin_invitations', 'password_resets') ORDER BY tablename").splitlines()
-    counts = {}
-    for table in tables:
-        if not re.fullmatch('[a-z_][a-z_0-9]*', table):
-            raise ValueError('Unexpected table name')
-        counts[table] = int(query(database, f'SELECT count(*) FROM public."{table}"'))
+    if not tables or any(not re.fullmatch('[a-z_][a-z_0-9]*', table) for table in tables):
+        raise ValueError('Missing or unexpected table name')
+    # Keep all counts in one statement and one PostgreSQL snapshot, even in Docker.
+    counts_sql = ' UNION ALL '.join(
+        f"""SELECT '{table}' AS name, count(*) AS n FROM public."{table}" """ for table in tables)
+    counts = json.loads(query(database, f'SELECT json_object_agg(name,n) FROM ({counts_sql}) AS totals'))
     files = json.loads(query(database, "SELECT coalesce(json_agg(stored_name ORDER BY id),'[]') FROM letter_attachments"))
     if any(not re.fullmatch('[a-zA-Z0-9_.-]+', name) or name in ('.', '..') for name in files):
         raise ValueError('Invalid attachment path')
@@ -86,9 +87,20 @@ else:
     if not re.fullmatch('nosurat_check_[a-z0-9_]{1,40}', db) or db == source:
         parser.error('Use a new --database nosurat_check_NAME')
     manifest = json.loads((root / 'manifest.json').read_text())
+    files = manifest['snapshot']['files']
+    if not isinstance(files, list) or any(
+        not isinstance(name, str) or not re.fullmatch('[a-zA-Z0-9_.-]+', name) or name in ('.', '..')
+        for name in files
+    ):
+        raise ValueError('Invalid attachment list')
+    required = {'database.dump'} | {'uploads/' + name for name in files}
+    if set(manifest['checks']) != required:
+        raise ValueError('Incomplete archive checksums')
+    if (root / 'uploads').is_symlink():
+        raise ValueError('Invalid archive directory')
     for name, expected in manifest['checks'].items():
         path = (root / name).resolve()
-        if root not in path.parents or digest(path) != expected:
+        if (root / name).is_symlink() or root not in path.parents or not path.is_file() or digest(path) != expected:
             raise ValueError('Archive checksum mismatch')
     if args.uploads.exists():
         parser.error('Use a fresh --uploads directory for verification')

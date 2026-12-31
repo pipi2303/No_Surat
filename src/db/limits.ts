@@ -1,3 +1,4 @@
+import { termStatus } from '../lib/subscriptionTerm.ts';
 import { sql } from 'drizzle-orm';
 import type { db } from './index.ts';
 import { currentTenant } from './tenancy.ts';
@@ -30,7 +31,10 @@ export async function lockPolicy(tx: Writer, id: number) {
 export async function checkWrite(tx: Writer, category?: string, key?: Quota, amount = 1, tenantId = currentTenant().id) {
   await lockPolicy(tx, tenantId);
   const row = (await tx.execute(sql`SELECT policy,reports,audit_trail FROM tenant_features`)).rows[0];
-  const { enabled, limits } = evaluate(readPolicy(row));
+  const policy = readPolicy(row);
+  if (termStatus(policy.term) === 'expired')
+    throw new PlanError('Masa berlaku perusahaan berakhir. Perpanjang paket terlebih dahulu.');
+  const { enabled, limits } = evaluate(policy);
   if ((category && !enabled[category as Feature]) || (key === 'storage' && !enabled.attachments)) {
     throw new PlanError('Fitur tidak aktif. Arsip lama tetap dapat dibaca.');
   }

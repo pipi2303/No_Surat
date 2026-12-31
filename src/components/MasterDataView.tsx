@@ -447,7 +447,7 @@ export function MasterDataView({
           <div
             className={`${
               canEdit ? 'lg:col-span-8' : 'lg:col-span-12'
-            } bg-white border border-slate-200 rounded-xl overflow-hidden`}
+            } bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto`}
           >
             <table className="w-full text-left border-collapse">
               <thead>
@@ -613,7 +613,7 @@ export function MasterDataView({
           <div
             className={`${
               canEdit ? 'lg:col-span-8' : 'lg:col-span-12'
-            } bg-white border border-slate-200 rounded-xl overflow-hidden`}
+            } bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto`}
           >
             <table className="w-full text-left border-collapse">
               <thead>
@@ -745,7 +745,7 @@ export function MasterDataView({
           <div
             className={`${
               canEdit ? 'lg:col-span-8' : 'lg:col-span-12'
-            } bg-white border border-slate-200 rounded-xl overflow-hidden`}
+            } bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto`}
           >
             <table className="w-full text-left border-collapse">
               <thead>
@@ -869,7 +869,7 @@ export function MasterDataView({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Kategori Berlaku
@@ -923,16 +923,16 @@ export function MasterDataView({
                     </label>
                     <div className="flex gap-2">
                       <select
-                        value={ruleDigits}
+                        aria-label="Jumlah digit" value={ruleDigits}
                         onChange={(e) => setRuleDigits(Number(e.target.value))}
-                        className="flex-1 px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+                        className="min-w-0 flex-1 px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                       >
                         <option value={3}>3 Digit (001)</option>
                         <option value={4}>4 Digit (0001)</option>
                         <option value={5}>5 Digit (00001)</option>
                       </select>
                       <select
-                        value={ruleSeparator}
+                        aria-label="Pemisah nomor" value={ruleSeparator}
                         onChange={(e) => setRuleSeparator(e.target.value)}
                         className="w-20 px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg"
                       >
@@ -987,7 +987,7 @@ export function MasterDataView({
                 canEdit ? 'lg:col-span-7' : 'lg:col-span-12'
               } space-y-6`}
             >
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto">
                 <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
                   <h4 className="text-xs font-bold text-slate-900">
                     Daftar Aturan Penomoran Aktif
@@ -1049,7 +1049,7 @@ export function MasterDataView({
               </div>
 
               {/* Active Atomic Counters State Table */}
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="bg-white border border-slate-200 rounded-xl min-w-0 overflow-x-auto">
                 <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50">
                   <h4 className="text-xs font-bold text-slate-900">
                     Status Posisi Nomor Urut Terakhir (Tabel numbering_counters)

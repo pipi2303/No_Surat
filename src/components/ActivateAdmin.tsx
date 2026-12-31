@@ -1,3 +1,4 @@
+import { guardedRequest } from '../lib/requestGuard.ts';
 import React, { useState } from 'react';
 import { getAuthToken, selectTenant } from '../lib/api.ts';
 
@@ -8,19 +9,23 @@ export function ActivateAdmin({ slug, token }: { slug: string; token: string }) 
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
     const form = new FormData(e.currentTarget);
     const password = String(form.get('password'));
     if (password !== form.get('repeat')) return setMessage('Kedua kata sandi harus sama.');
     setBusy(true);
     setMessage('');
     try {
-      const response = await fetch('/api/auth/activate-admin', {
+      const url = '/api/auth/activate-admin';
+      const {response, body} = await guardedRequest(url, {
         method: 'POST',
         credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'X-Surat-Tenant': slug },
         body: JSON.stringify({ token, email: form.get('email'), password }),
+      }, 45000, async init => {
+        const response = await fetch(url, init);
+        return {response, body: await response.json()};
       });
-      const body = await response.json();
       if (!response.ok) return setMessage(body.error);
       if (!getAuthToken()) selectTenant(slug);
       setDone(true);

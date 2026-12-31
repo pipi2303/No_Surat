@@ -51,6 +51,11 @@ export async function verifyWebRole(pool: Pool) {
           AND (rolsuper OR rolbypassrls OR rolinherit OR rolcreaterole OR rolcreatedb OR rolreplication))
         AND NOT EXISTS (SELECT FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.member
           WHERE r.rolname IN ('nosurat_web','nosurat_runtime') AND m.roleid <> 'nosurat_runtime'::regrole)
+        AND NOT has_table_privilege('audit_logs','INSERT,UPDATE,DELETE,TRUNCATE')
+        AND NOT has_any_column_privilege('audit_logs','UPDATE')
+        AND NOT has_table_privilege('nosurat_runtime','audit_logs','UPDATE,DELETE,TRUNCATE')
+        AND NOT has_any_column_privilege('nosurat_runtime','audit_logs','UPDATE')
+        AND has_table_privilege('nosurat_runtime','audit_logs','INSERT')
         AND NOT has_schema_privilege('public','CREATE')
         AND NOT has_table_privilege('users','SELECT')
         AND NOT has_table_privilege('account_mfa','SELECT')

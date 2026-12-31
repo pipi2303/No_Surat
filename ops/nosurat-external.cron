@@ -1,0 +1,6 @@
+# Install on a separate monitoring host after replacing VPS_URL.
+PATH=/usr/local/bin:/usr/bin:/bin
+MAILTO=""
+VPS_URL=https://surat.example.org
+*/30 * * * * root python3 /opt/No_Surat/ops/operations.py remote >>/var/log/nosurat-reachability.log 2>&1
+20 7 * * * root python3 /opt/No_Surat/ops/operations.py rotate-external >>/var/log/nosurat-reachability.log 2>&1
