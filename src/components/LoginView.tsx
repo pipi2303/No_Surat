@@ -2,9 +2,7 @@ import { publicAuthRequest } from '../lib/requestGuard.ts';
 import { Authenticator, RecoveryCodes, type Setup } from './Authenticator.tsx';
 import { AuthCard, type AuthMode } from './AuthCard.tsx';
 import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase.ts';
+import { ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { apiRequest, setAuthToken, tenantSlug, selectTenant } from '../lib/api.ts';
 import { DemoAccount, UserProfile } from '../types.ts';
 
@@ -23,27 +21,6 @@ const ROLE_LABELS: Record<string, string> = {
 
 export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginViewProps) {
   const [company, setCompany] = useState(tenantSlug);
-  const [google, setGoogle] = useState(false);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    setGoogle(false);
-    const timer = setTimeout(async () => {
-      try {
-        const res = await fetch('/api/auth/google-enabled', {
-          headers: { 'X-Surat-Tenant': company.trim() || 'main' },
-          signal: controller.signal,
-        });
-        const data = await res.json();
-        if (!controller.signal.aborted) setGoogle(res.ok && data.enabled === true);
-      } catch {
-        /* The password form remains available. */
-      }
-    }, 350);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [company]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -65,10 +42,9 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
   type Challenge = { challenge: 'setup' | 'required'; setup?: Setup };
   const [pending, setPending] = useState<Challenge | null>(null);
   const [signed, setSigned] = useState<SignedIn | null>(null);
-  const [googleToken, setGoogleToken] = useState('');
   const [code, setCode] = useState('');
 
-  const login = async (account?: DemoAccount, useGoogle = false) => {
+  const login = async (account?: DemoAccount) => {
     if (loading) return;
     if (account) handleSelectAccountPreset(account);
     setLoading(true);
@@ -76,20 +52,9 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
     setLoadingUid(account?.uid ?? null);
     try {
       selectTenant(account ? 'main' : company);
-      let firebase = googleToken;
-      if (useGoogle) {
-        try {
-          const cred = await signInWithPopup(auth, googleAuthProvider);
-          firebase = await cred.user.getIdToken();
-        } finally {
-          await auth.signOut().catch(() => {});
-        }
-      }
-      const credentials = firebase
-        ? { googleToken: firebase }
-        : account
-          ? { email: account.email, password: demoPassword }
-          : { email: email.trim(), password };
+      const credentials = account
+        ? { email: account.email, password: demoPassword }
+        : { email: email.trim(), password };
       const result = await apiRequest<SignedIn | Challenge>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
@@ -99,13 +64,11 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
         }),
       });
       if ('challenge' in result) {
-        setGoogleToken(firebase);
         setPending(result);
         setShowPassword(false);
         return;
       }
       setPending(null);
-      setGoogleToken('');
       setPassword('');
       if (result.codes) {
         setSigned(result);
@@ -120,7 +83,6 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
       setLoadingUid(null);
     }
   };
-  const handleGoogleSignIn = () => login(undefined, true);
   async function finish() {
     if (!signed || loading) return;
     setLoading(true);
@@ -136,7 +98,6 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
 
   function change(next: AuthMode) {
     setPending(null);
-    setGoogleToken('');
     setCode('');
     setPassword('');
     setMode(next);
@@ -302,17 +263,6 @@ export function LoginView({ demoAccounts, companyName, onAuthenticated }: LoginV
             {loading ? 'Memeriksa akun…' : 'Masuk ke Aplikasi'}{' '}
             {loading ? <Loader2 size={18} className="animate-spin" /> : <ArrowRight size={18} />}
           </button>
-          {google && (
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={loading}
-              className="flex justify-center items-center gap-2 w-full border border-slate-200 rounded-lg py-3 hover:bg-slate-50 text-xs font-semibold"
-            >
-              <ShieldCheck size={17} />
-              Akun Google Korporat (Single Sign-On)
-            </button>
-          )}
         </form>
       )}
     </AuthCard>

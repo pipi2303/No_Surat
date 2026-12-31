@@ -39,7 +39,7 @@ if (import.meta.env.PROD && window.isSecureContext && 'serviceWorker' in navigat
     .catch(error => console.warn('Pendaftaran PWA gagal', error));
 }
 
-export function InstallApp() {
+export function InstallApp({ appName = 'No Surat' }: { appName?: string }) {
   const [install, setInstall] = useState(pending);
   const [guide, setGuide] = useState(false);
   const [installed, setInstalled] = useState(standalone.matches);
@@ -70,9 +70,9 @@ export function InstallApp() {
           try { await install.prompt(); }
           catch { setGuide(true); }
         }}>
-        <Download className="w-4 h-4" /> Pasang No Surat
+        <Download className="w-4 h-4" /> Pasang {appName}
       </button>
-      {guide && <p className="mt-2">Buka No Surat di Safari, ketuk Bagikan, lalu pilih Tambahkan ke Layar Utama.</p>}
+      {guide && <p className="mt-2">Buka {appName} di Safari, ketuk Bagikan, lalu pilih Tambahkan ke Layar Utama.</p>}
     </div>
   );
 }

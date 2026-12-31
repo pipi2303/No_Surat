@@ -25,7 +25,7 @@ const modes = {
         <br /> your password?
       </>
     ),
-    description: 'Use your registered email to regain access to No Surat.',
+    description: 'Use your registered email to regain access to SuratKu.',
   },
   demo: {
     label: 'Demo',
@@ -33,7 +33,7 @@ const modes = {
     title: (
       <>
         Jelajahi
-        <br /> No Surat.
+        <br /> SuratKu.
       </>
     ),
     description: 'Pilih peran untuk mencoba alur kerja di perusahaan demo.',
@@ -104,14 +104,14 @@ export function AuthCard({ mode, onChange, busy, demo, children }: Props) {
         <aside className="auth-hero">
           <div className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
             <img src="/icon-192.png" width="36" height="36" alt="" className="rounded-xl" />
-            No Surat
+            SuratKu
           </div>
           <div className="auth-copy">
             <h1>{modes[mode].title}</h1>
             <p>{modes[mode].description}</p>
           </div>
           <div className="relative text-blue-100">
-            <InstallApp />
+            <InstallApp appName="SuratKu" />
           </div>
         </aside>
         <section role="tabpanel" aria-labelledby={'auth-' + mode} id="auth-content" className="auth-form">
