@@ -15,7 +15,6 @@ import {
   ArrowUpRight,
   Building2,
   CheckCircle2,
-  ChevronDown,
   FileBarChart2,
   FilePlus2,
   Files,
@@ -914,9 +913,6 @@ export default function App() {
           letterId={selectedLetterId}
           userRole={role}
           companySettings={companySettings}
-          departments={departments}
-          letterTypes={letterTypes}
-          classifications={classifications}
           onClose={() => setSelectedLetterId(null)}
           onUpdated={(msg, warning) => {
             showToast(msg, warning ? 'warning' : 'success');

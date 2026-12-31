@@ -1,7 +1,6 @@
-import { defineConfig } from "drizzle-kit";
-import * as dotenv from "dotenv";
-
-dotenv.config();
+// Preserve the explicit admin-only entry point without duplicating schema paths.
+import { defineConfig } from 'drizzle-kit';
+import base from '../../drizzle.config.ts';
 
 const sqlHost = process.env.SQL_HOST;
 const sqlDbName = process.env.SQL_DB_NAME;
@@ -20,15 +19,12 @@ if (!user) {
 if (!password) {
   throw new Error("SQL_ADMIN_PASSWORD must be set in environment variables.");
 }
-console.log(`Using user: ${user} to connect to database.`);
-
 export default defineConfig({
-  schema: "./src/db/schema.ts",
-  out: "./drizzle",
-  dialect: "postgresql",
+  ...base,
   schemaFilter: ["public"],
   dbCredentials: {
     host: sqlHost,
+    port: 5432,
     user: user,
     password: password,
     database: sqlDbName,

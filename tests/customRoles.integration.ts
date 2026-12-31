@@ -28,7 +28,7 @@ async function client(email: string, password: string, slug = 'main') {
 }
 const root = await client(QA_EMAIL, QA_MAIN_PASSWORD);
 const master = await root('master-bundle');
-const [dept, other] = master.departments;
+const [dept] = master.departments;
 const beta = await client(QA_EMAIL, process.env.QA_BETA_PASSWORD!, 'beta');
 const name = 'Draft ' + randomUUID();
 const spec = { name, base: 'STAFF', grants: ['letter:create'] };

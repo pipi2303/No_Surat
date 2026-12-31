@@ -1,16 +1,13 @@
 import type { ArchiveFilters } from './LettersListView.tsx';
 import { officeYear, officeTimeZone } from '../lib/letterDates.ts';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   Ban,
-  Building2,
   CheckCircle2,
   Clock,
   FilePlus2,
-  FileSpreadsheet,
-  FileText,
   Filter,
   FolderKanban,
   RefreshCw,

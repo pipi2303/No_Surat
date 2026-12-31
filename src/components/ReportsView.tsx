@@ -6,7 +6,6 @@ import { reportSheet } from '../lib/excelReport.ts';
 import {
   Download,
   FileSpreadsheet,
-  FileText,
   Printer,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';

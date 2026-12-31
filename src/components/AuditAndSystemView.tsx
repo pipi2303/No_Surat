@@ -7,14 +7,12 @@ import {
   CheckCircle2,
   Code2,
   Edit3,
-  History,
   Play,
   RefreshCw,
   Search,
   ShieldCheck,
   Terminal,
   UserPlus,
-  Users,
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.ts';

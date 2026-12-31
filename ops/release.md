@@ -1,8 +1,32 @@
-# Fase 27 — keputusan rilis No Surat
+# Keputusan rilis No Surat
 
-**NO-GO untuk produksi.** Pemeriksaan host masih tertunda. Fase 28
-memindahkan file env di Mac ke luar repo dengan mode 0600 tanpa merotasi
-kredensial. Tidak ada deployment.
+## Fase 35 — kandidat 1.0.0-rc.1
+
+**NO-GO produksi sampai bukti host dan UAT tersedia.** Gunakan
+[verifikasi kandidat](../README.md) untuk memeriksa kode dan image secara
+lokal, lalu [checklist host](#sebelum-membuka-trafik-produksi) dan
+[panduan operasi](production.md) pada lingkungan tujuan. Periksa ulang
+image yang benar-benar dipakai Compose sebelum membuka trafik.
+Hasil fase sebelumnya adalah catatan historis untuk perbandingan.
+
+### Verifikasi lokal 31 Desember 2026
+
+`npm run verify:rc` lulus dalam 805 detik pada Node 24.15.0. Pemeriksaan
+meliputi 48 tes Node, 31 tes Python, seluruh enam kelompok E2E, pemulihan
+terenkripsi dua tenant dan uji Compose setelah restart PostgreSQL. Simulasi
+pemulihan selesai dalam 13,85 detik termasuk verifikasi fungsi. Pengujian
+ini tidak menyertakan opsi beban berkelanjutan atau email produksi.
+
+Trivy tidak melaporkan HIGH atau CRITICAL pada lockfile, image aplikasi
+`569bb45da4a3` dan image PostgreSQL `b3a2e97eab13`. Masa dukungan Alpine
+3.25 belum tercantum di daftar Trivy. Tinjau pula peringatan dependensi
+transitif @esbuild-kit/core-utils, @esbuild-kit/esm-loader dan node-domexception
+saat memperbarui paket induk.
+
+Dua interval uji mencatat waktu maksimum POST /api/users sebesar 26.345
+dan 24.397 ms. Jeda event loop maksimum pada interval pertama mencapai
+2.703 ms. Ukur kembali di staging terisolasi sebelum persetujuan, termasuk
+latensi login dan transaksi admin. Hasil fungsional tidak menjamin SLA.
 
 ## Hasil lokal Fase 27 sebelum remediasi
 

@@ -1,7 +1,7 @@
 import 'dotenv/config';
-import { defineConfig } from 'drizzle-kit';
+import type { Config } from 'drizzle-kit';
 
-export default defineConfig({
+export default {
   schema: './src/db/schema.ts',
   out: './drizzle',
   dialect: 'postgresql',
@@ -13,4 +13,4 @@ export default defineConfig({
     password: process.env.SQL_PASSWORD || '',
     ssl: false,
   },
-});
+} satisfies Config;

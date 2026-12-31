@@ -3,7 +3,7 @@ import { TenantWriteQueue, databaseFailure } from './writeQueue.ts';
 import { auditJson, auditText, auditDescription, safeAudit } from '../lib/auditPrivacy.ts';
 import { PublicError } from '../lib/publicError.ts';
 import { checkWrite, PlanError } from './limits.ts';
-import { applicableRules, officeDate, officeYear } from '../lib/letterDates.ts';
+import { applicableRules, officeYear } from '../lib/letterDates.ts';
 import crypto from 'crypto';
 import { and, asc, count, desc, eq, gte, ilike, inArray, lte, or, sql } from 'drizzle-orm';
 import { db, maintenance } from './index.ts';

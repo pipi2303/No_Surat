@@ -4,7 +4,7 @@ import { admins, editors } from '../lib/roleAccess.ts';
 import { useFeatures } from '../lib/featureContext.ts';
 import { officeTimeZone } from '../lib/letterDates.ts';
 import { useBeforeUnload } from '../lib/formGuard.ts';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -26,10 +26,7 @@ import {
 import { apiRequest, authHeaders } from '../lib/api.ts';
 import {
   CompanySettings,
-  Department,
-  LetterClassification,
   LetterRecord,
-  LetterType,
   RoleCode,
 } from '../types.ts';
 
@@ -78,9 +75,6 @@ interface LetterDetailModalProps {
   letterId: number;
   userRole: RoleCode;
   companySettings: CompanySettings | null;
-  departments: Department[];
-  letterTypes: LetterType[];
-  classifications: LetterClassification[];
   onClose: () => void;
   onUpdated: (message: string, warning?: boolean) => void;
 }
@@ -89,9 +83,6 @@ export function LetterDetailModal({
   letterId,
   userRole,
   companySettings,
-  departments,
-  letterTypes,
-  classifications,
   onClose,
   onUpdated,
 }: LetterDetailModalProps) {

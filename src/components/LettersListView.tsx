@@ -2,7 +2,7 @@ import { useGrants } from '../lib/featureContext.ts';
 import { editors } from '../lib/roleAccess.ts';
 import { useFeatures } from '../lib/featureContext.ts';
 import { officeYear } from '../lib/letterDates.ts';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowUpDown,
   Ban,

@@ -5,7 +5,6 @@ import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
-  CheckCircle2,
   FileCheck2,
   Hash,
   Info,

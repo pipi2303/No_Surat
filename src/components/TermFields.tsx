@@ -1,4 +1,3 @@
-import React from 'react';
 import { officeDate } from '../lib/letterDates.ts';
 import type { Term } from '../lib/subscriptionTerm.ts';
 

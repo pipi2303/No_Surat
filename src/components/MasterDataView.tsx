@@ -5,12 +5,10 @@ import { useFormGuard } from '../lib/formGuard.ts';
 import React, { useState } from 'react';
 import {
   Building2,
-  Check,
   Edit3,
   FileCog,
   Hash,
   Layers,
-  Plus,
   Save,
   Shield,
 } from 'lucide-react';
