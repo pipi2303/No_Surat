@@ -200,10 +200,6 @@
     display: block;
     box-shadow: none;
   }
-  .auth-hero img {
-    width: 28px;
-    height: 28px;
-  }
   .auth-copy {
     padding: 14px 0 0;
   }

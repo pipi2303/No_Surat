@@ -1,3 +1,4 @@
+import { AppLogo } from './components/AppLogo.tsx';
 import { useOverlay } from './lib/useOverlay.ts';
 import { ShieldCheck as SecurityIcon } from 'lucide-react';
 import { admins, editors, reviewers, roleFeatures, superAdmins } from './lib/roleAccess.ts';
@@ -299,9 +300,7 @@ export default function App() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="text-center space-y-2">
-          <div className="w-10 h-10 rounded-lg bg-blue-700 text-white flex items-center justify-center mx-auto font-bold">
-            OL
-          </div>
+          <AppLogo className="size-16 mx-auto" />
           <div className="text-sm font-bold text-slate-900">
             Office Letter Management System
           </div>
@@ -415,9 +414,7 @@ export default function App() {
           {/* Brand Lockup */}
           <div className="flex items-center justify-between px-2 pt-1">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-sm shrink-0">
-                <Building2 className="w-4 h-4" />
-              </div>
+              <AppLogo className="size-11" />
               <div className="min-w-0">
                 <div className="text-sm font-bold text-white truncate">
                   Office Letter System

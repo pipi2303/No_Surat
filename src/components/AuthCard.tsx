@@ -1,3 +1,4 @@
+import { AppLogo } from './AppLogo.tsx';
 import React, { useRef } from 'react';
 import { KeyRound, LogIn, Users } from 'lucide-react';
 import { InstallApp } from './InstallApp.tsx';
@@ -103,7 +104,7 @@ export function AuthCard({ mode, onChange, busy, demo, children }: Props) {
         </div>
         <aside className="auth-hero">
           <div className="flex items-center gap-2.5 text-lg font-semibold tracking-tight">
-            <img src="/icon-192.png" width="36" height="36" alt="" className="rounded-xl" />
+            <AppLogo className="size-12 sm:size-16" />
             SuratKu
           </div>
           <div className="auth-copy">
