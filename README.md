@@ -72,3 +72,5 @@ Jangan lanjutkan rilis bila pemeriksaan gagal.
    Jadwal tetap satu backup bulanan dengan tiga generasi, pemeriksaan VPS
    tiap 30 menit tanpa email dan satu rangkuman email harian. Verifikasi
    retensi log tiga bulan juga pada Docker, Nginx, OS dan penerima salinan.
+
+5. Ikuti [panduan fase 39](ops/continuity74.md) untuk pemeriksaan ClamAV, pemantauan dari Mac dan simulasi pemulihan terenkripsi.
